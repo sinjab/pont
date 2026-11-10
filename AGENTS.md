@@ -4,7 +4,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Project Overview
 
-pont provides WhatsApp access from your terminal. Machine-readable output (JSON, JSONL, CSV, TSV, human tables).
+pont is a terminal-messaging CLI family: `pont` (WhatsApp, this module), `meta/`→`metactl` (FB/IG), `teams/`→`teamsctl` (Teams personal chats) — each sibling owns its README (`meta/README.md`, `teams/README.md`); this file covers the pont core. Machine-readable output (JSON, JSONL, CSV, TSV, human tables).
 
 ## Development Commands
 
@@ -15,7 +15,12 @@ make test                           # Run all tests
 make lint                           # Check linting
 make fmt                            # Format code
 make can-release                    # Full CI (lint + test)
+make build-meta                     # Build metactl (FB/IG sibling)
+make build-teams                    # Build teamsctl (Teams sibling)
+make test-teams                     # Test the teams sibling
 ```
+
+Sibling modules (`meta/`, `teams/`) build/test standalone (`cd meta|teams && go build ./...`); no CGO for `teams/`.
 
 ## Architecture
 
@@ -26,9 +31,12 @@ internal/
 ├── cli/                            # Cobra commands, config, output, temporal parsing
 ├── store/                          # SQLite + FTS5 database, models (Chat, Message, Contact)
 └── whatsapp/                       # WhatsApp client (connection, sync, messaging, media)
+
+meta/                               # FB/IG sibling module (binary: dist/metactl)
+teams/                              # Teams sibling module (binary: dist/teamsctl, CGO-free)
 ```
 
-Requires Go 1.26+, CGO enabled, SQLite with FTS5. FFmpeg optional for audio.
+Pont core requires Go 1.26+, CGO enabled, SQLite with FTS5 (the teams module is deliberately CGO-free). FFmpeg optional for audio.
 
 ### Key Pattern
 
@@ -60,15 +68,24 @@ func runSend(cmd *cobra.Command, args []string) error {
 
 ### Testing
 
-Tests use `go test -tags sqlite_fts5`. Manual testing: `./dist/pont doctor` and `./dist/pont auth status`.
+Pont-core tests use `go test -tags sqlite_fts5` (sibling modules run plain `go test ./...`). Manual testing: `./dist/pont doctor` and `./dist/pont auth status`.
 
 Hard rules for agents: never touch the operator's live session/message store on
 this machine — tests must use temp dirs (`--data-dir`/`PONT_DATA_DIR` or
 `t.TempDir()`); merge whatsmeow version bumps only after the live smoke test
 passes (`scripts/smoke-test.sh` on the dedicated smoke device — green CI cannot
-see the WhatsApp network). The watch JSONL envelope is contract-frozen by
+see the WhatsApp network). Pont core's watch JSONL envelope is contract-frozen by
 `internal/cli/watch_envelope_test.go` goldens (regenerate deliberately with
 `go test -tags sqlite_fts5 ./internal/cli/ -update`).
+
+The `teams/` module must not touch the live teams-cli installation or its
+runtime state (`~/.local/bin/teams-cli`, `~/.teams-cli/`) and must make no
+live Teams network calls from builds, tests, or dev loops; live smoke is
+operator-gated (phase 2), and teamsctl dev runtime state stays under
+`teams/dev-state/`.
+teams test fixtures live in `teams/testdata/` and are enforced synthetic by
+`internal/scrub` — new fixtures must pass that scanner (single-char-repeat
+GUIDs, no real names/emails/hosts, no unscanned base64 payloads).
 
 ### Data Units
 

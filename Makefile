@@ -38,7 +38,7 @@ fmt: ## Format code
 	go fmt ./...
 	goimports -w .
 
-test: ## Run all tests
+test: test-teams ## Run all tests (pont core + teams sibling)
 	CGO_ENABLED=1 go test -tags sqlite_fts5 -v ./...
 
 ##@ Utilities
@@ -53,3 +53,9 @@ clean: ## Clean build artifacts
 
 build-meta: ## Build the meta (FB Messenger + IG DMs) companion binary
 	cd meta && go build -o ../dist/pont-meta ./cmd/metactl
+
+build-teams: ## Build the teams (Microsoft Teams chats) companion binary
+	cd teams && go build -o ../dist/teamsctl ./cmd/teamsctl
+
+test-teams: ## Run the teams module tests
+	cd teams && go test ./...

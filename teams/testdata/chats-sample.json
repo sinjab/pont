@@ -1,0 +1,200 @@
+[
+  {
+    "type": "Conversation",
+    "version": 1784297235154,
+    "properties": {
+      "consumptionhorizon": "1784207008790;1784207147990;276925679619",
+      "isemptyconversation": "False"
+    },
+    "threadProperties": {
+      "isCreator": true,
+      "originalThreadId": "19:teamsstream_notifications_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb@thread.v2",
+      "gapDetectionEnabled": "True",
+      "lastjoinat": "1767520589261",
+      "lastSequenceId": "1733",
+      "version": "1767520589261",
+      "threadType": "streamofnotifications",
+      "productThreadType": "StreamOfNotifications",
+      "rosterVersion": 1767520589261
+    },
+    "memberProperties": {
+      "role": "Admin",
+      "isReader": false,
+      "memberExpirationTime": 0
+    },
+    "lastMessage": {
+      "sequenceId": 1733,
+      "conversationid": "48:notifications",
+      "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/48:notifications",
+      "type": "Message",
+      "s2spartnername": "skypespaces",
+      "id": "1784297233954",
+      "clientmessageid": "1784297233753",
+      "version": "1784297234919",
+      "messagetype": "Text",
+      "content": "",
+      "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "imdisplayname": "",
+      "composetime": "2026-11-10T07:53:53.9540000Z",
+      "originalarrivaltime": "2026-11-10T07:53:53.9540000Z"
+    },
+    "messages": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/48:notifications/messages",
+    "lastUpdatedMessageId": 1784297233954,
+    "lastUpdatedMessageVersion": 1784297234919,
+    "targetLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/threads/48:notifications",
+    "id": "48:notifications"
+  },
+  {
+    "type": "Conversation",
+    "version": 1784297233690,
+    "properties": {
+      "addedBy": "8:orgid:cccccccc-cccc-cccc-cccc-cccccccccccc",
+      "addedByTenantId": "11111111-1111-1111-1111-111111111111",
+      "lastimreceivedtime": "2026-11-10T07:44:54.406Z",
+      "consumptionhorizon": "1784296455705;1784296455998;7179294208227557663",
+      "quickReplyAugmentation": "{\"suggestedActivities\":[{\"type\":\"suggestion\",\"id\":\"vkJ0EsXu80K+c9TfWdkz7g.1.1.1.124547651.1.0\",\"timestamp\":\"2026-11-07T04:27:25.4000605+00:00\",\"from\":{\"id\":\"28:22222222-2222-2222-2222-222222222222\",\"name\":\"Cortana\"},\"conversation\":{\"isGroup\":false,\"id\":\"19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2\"},\"suggestedActions\":{\"actions\":[{\"type\":\"imBack\",\"title\":\"Thanks\",\"value\":\"Thanks\",\"channelData\":{\"type\":\"reply\",\"device\":\"Undefined\",\"id\":\"00000000-0000-0000-0000-000000000000\",\"utcTime\":\"2026-11-07T04:27:25.4000605Z\",\"targetMessageId\":\"1784025645265\"}},{\"type\":\"imBack\",\"title\":\"I just did\",\"value\":\"I just did\",\"channelData\":{\"type\":\"reply\",\"device\":\"Undefined\",\"id\":\"00000000-0000-0000-0000-000000000000\",\"utcTime\":\"2026-11-07T04:27:25.4000605Z\",\"targetMessageId\":\"1784025645265\"}},{\"type\":\"imBack\",\"title\":\"Cool\",\"value\":\"Cool\",\"channelData\":{\"type\":\"reply\",\"device\":\"Undefined\",\"id\":\"00000000-0000-0000-0000-000000000000\",\"utcTime\":\"2026-11-07T04:27:25.4000605Z\",\"targetMessageId\":\"1784025645265\"}}]},\"replyToId\":\"1784025645265\"}]}",
+      "isemptyconversation": "False"
+    },
+    "threadProperties": {
+      "topic": "test group alpha",
+      "hidden": "false",
+      "ongoingCallChatEnforcement": "false",
+      "isCreator": false,
+      "createdat": "2026-11-05T12:18:43.677Z",
+      "originalThreadId": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+      "gapDetectionEnabled": "True",
+      "lastjoinat": "1793881123677",
+      "lastSequenceId": "401",
+      "version": "1793954607350",
+      "threadType": "chat",
+      "productThreadType": "Chat",
+      "rosterVersion": 1793907963457
+    },
+    "memberProperties": {
+      "role": "Admin",
+      "isReader": false,
+      "memberExpirationTime": 0,
+      "interest": "Interested"
+    },
+    "lastMessage": {
+      "sequenceId": 401,
+      "conversationid": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+      "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+      "type": "Message",
+      "fromFamilyNameInToken": "One",
+      "fromGivenNameInToken": "Alex",
+      "fromDisplayNameInToken": "Test Person Two",
+      "id": "1784297141615",
+      "clientmessageid": "6233388980624592216",
+      "version": "1784297233478",
+      "messagetype": "RichText/Html",
+      "content": "\u0647\u0627\u062f\u0627 \u0646\u0635 \u062a\u062c\u0631\u064a\u0628\u064a \u0644\u0641\u062d\u0635 \u0634\u0643\u0644 \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0641\u0642\u0637\u060c \u0645\u0627 \u0641\u064a\u0647 \u0623\u064a \u0645\u0639\u0644\u0648\u0645\u0629 \u062d\u0642\u064a\u0642\u064a\u0629.",
+      "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "imdisplayname": "",
+      "composetime": "2026-11-10T07:52:21.6150000Z",
+      "originalarrivaltime": "2026-11-10T07:52:21.6150000Z"
+    },
+    "messages": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2/messages",
+    "lastUpdatedMessageId": 1784297141615,
+    "lastUpdatedMessageVersion": 1784297233478,
+    "targetLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/threads/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "id": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2"
+  },
+  {
+    "type": "Conversation",
+    "version": 1784295086526,
+    "properties": {
+      "addedBy": "8:orgid:dddddddd-dddd-dddd-dddd-dddddddddddd",
+      "addedByTenantId": "11111111-1111-1111-1111-111111111111",
+      "lastimreceivedtime": "2026-11-09T21:49:17.2Z",
+      "consumptionhorizon": "1784294981086;1784295086198;7636533029132863064",
+      "alerts": "false",
+      "isemptyconversation": "False"
+    },
+    "threadProperties": {
+      "ongoingCallChatEnforcement": "false",
+      "hidden": "false",
+      "topic": "test group beta",
+      "isCreator": false,
+      "createdat": "2026-02-05T10:28:20.467Z",
+      "gapDetectionEnabled": "True",
+      "lastjoinat": "1772974770144",
+      "lastSequenceId": "5895",
+      "originalThreadId": "19:ffffffffffffffffffffffffffffffff@thread.v2",
+      "version": "1784220900248",
+      "threadType": "chat",
+      "productThreadType": "Chat",
+      "rosterVersion": 1784230490464
+    },
+    "memberProperties": {
+      "role": "Admin",
+      "isReader": false,
+      "memberExpirationTime": 0
+    },
+    "lastMessage": {
+      "sequenceId": 5895,
+      "conversationid": "19:ffffffffffffffffffffffffffffffff@thread.v2",
+      "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:ffffffffffffffffffffffffffffffff@thread.v2",
+      "type": "Message",
+      "s2spartnername": "SMBA",
+      "id": "1784260957200",
+      "clientmessageid": "1311102354314787796",
+      "version": "1784260957200",
+      "messagetype": "RichText/Media_Card",
+      "content": "<URIObject type=\"SWIFT.1\" url_thumbnail=\"https://urlp.asm.skype.com/v1/url/content?url=https://neu1-urlp.secure.skypeassets.com/static/card-128x128.png\">Card - access it on <a href=\"https://go.skype.com/cards.unsupported\">https://go.skype.com/cards.unsupported</a>. <Title>Card</Title><Swift b64=\"eyJhdHRhY2htZW50cyI6W3siY29udGVudCI6eyJ0eXBlIjoiQWRhcHRpdmVDYXJkIiwidmVyc2lvbiI6IjEuNCIsImJvZHkiOlt7InR5cGUiOiJUZXh0QmxvY2siLCJ0ZXh0IjoiQnVpbGQgcmVzdWx0IHJlYWR5In1dfX0seyJjb250ZW50Ijp7InR5cGUiOiJBZGFwdGl2ZUNhcmQiLCJ2ZXJzaW9uIjoiMS40IiwiYm9keSI6W3sidHlwZSI6IkFjdGlvblNldCIsImFjdGlvbnMiOlt7InR5cGUiOiJBY3Rpb24uT3BlblVybCIsInRpdGxlIjoiT3BlbiBidWlsZCIsInVybCI6Imh0dHBzOi8vZGV2LmF6dXJlLmNvbS9jb250b3NvL1Byb2plY3QvX2J1aWxkL3Jlc3VsdHM/YnVpbGRJZD0xIn1dfV19fV19\" /><Description /></URIObject>",
+      "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/28:ffffffff-ffff-ffff-ffff-ffffffffffff",
+      "imdisplayname": "Workflows",
+      "composetime": "2026-11-09T21:49:17.2000000Z",
+      "originalarrivaltime": "2026-11-09T21:49:17.2000000Z"
+    },
+    "messages": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:ffffffffffffffffffffffffffffffff@thread.v2/messages",
+    "lastUpdatedMessageId": 1784260957200,
+    "lastUpdatedMessageVersion": 1784260957200,
+    "targetLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/threads/19:ffffffffffffffffffffffffffffffff@thread.v2",
+    "id": "19:ffffffffffffffffffffffffffffffff@thread.v2"
+  },
+  {
+    "type": "Conversation",
+    "version": 1784295019469,
+    "properties": {
+      "isemptyconversation": "False"
+    },
+    "threadProperties": {
+      "isCreator": true,
+      "originalThreadId": "19:teamsstream_mentions_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb@thread.v2",
+      "gapDetectionEnabled": "True",
+      "lastjoinat": "1767520589034",
+      "lastSequenceId": "126",
+      "version": "1767520589034",
+      "threadType": "streamofmentions",
+      "productThreadType": "StreamOfMentions",
+      "rosterVersion": 1767520589034
+    },
+    "memberProperties": {
+      "role": "Admin",
+      "isReader": false,
+      "memberExpirationTime": 0
+    },
+    "lastMessage": {
+      "sequenceId": 126,
+      "conversationid": "48:mentions",
+      "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/48:mentions",
+      "type": "Message",
+      "s2spartnername": "skypespaces",
+      "id": "1784292323520",
+      "clientmessageid": "1784292323285",
+      "version": "1784295019331",
+      "messagetype": "RichText/Html",
+      "content": "<span itemtype=\"http://schema.skype.com/Mention\" itemscope=\"\" itemid=\"0\">Test Person Two</span> \u0635\u0628\u0627\u062d \u0627\u0644\u062e\u064a\u0631 \u0645\u0639\u0644\u0645 \u0645\u0639\u0644\u0645 \u0627\u0633\u0627 \u0641\u064a \u0644\u0648\u063a \u0627\u064a\u0631\u0648\u0631 \u0645\u0639\u0628\u0627 \u0627\u0644 admin host live ",
+      "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "imdisplayname": "",
+      "composetime": "2026-11-10T06:32:03.5200000Z",
+      "originalarrivaltime": "2026-11-10T06:32:03.5200000Z"
+    },
+    "messages": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/48:mentions/messages",
+    "lastUpdatedMessageId": 1784292323520,
+    "lastUpdatedMessageVersion": 1784295019331,
+    "targetLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/threads/48:mentions",
+    "id": "48:mentions"
+  }
+]

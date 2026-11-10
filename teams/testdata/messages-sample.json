@@ -1,0 +1,169 @@
+[
+  {
+    "sequenceId": 401,
+    "conversationid": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "contenttype": "text",
+    "type": "Message",
+    "annotationsSummary": {
+      "emotions": {
+        "heart": 1
+      }
+    },
+    "fromFamilyNameInToken": "One",
+    "fromGivenNameInToken": "PersonFive",
+    "fromDisplayNameInToken": "Test Person Two",
+    "id": "1784297141615",
+    "clientmessageid": "6233388980624592216",
+    "version": "1784297233478",
+    "messagetype": "RichText/Html",
+    "content": "\u0647\u0627\u062f\u0627 \u0646\u0635 \u062a\u062c\u0631\u064a\u0628\u064a \u0644\u0641\u062d\u0635 \u0634\u0643\u0644 \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0641\u0642\u0637\u060c \u0645\u0627 \u0641\u064a\u0647 \u0623\u064a \u0645\u0639\u0644\u0648\u0645\u0629 \u062d\u0642\u064a\u0642\u064a\u0629.",
+    "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "imdisplayname": "",
+    "composetime": "2026-11-10T07:52:21.6150000Z",
+    "originalarrivaltime": "2026-11-10T07:52:21.6150000Z",
+    "properties": {
+      "languageStamp": "languages=ar:100;fa:48;ku:46;length:291;&detector=Bling",
+      "emotions": [
+        {
+          "key": "heart",
+          "users": [
+            {
+              "mri": "8:orgid:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+              "time": 1784297233489,
+              "value": "1784297232706"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "sequenceId": 400,
+    "conversationid": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "contenttype": "Text",
+    "type": "Message",
+    "amsreferences": [],
+    "fromFamilyNameInToken": "Two",
+    "fromGivenNameInToken": "PersonOne",
+    "fromDisplayNameInToken": "Test Person One",
+    "id": "1784296694406",
+    "clientmessageid": "3323042435594235970",
+    "version": "1784296694406",
+    "messagetype": "RichText/Html",
+    "content": "\u0647\u0627\u062f\u0627 \u0646\u0635 \u062a\u062c\u0631\u064a\u0628\u064a \u0644\u0641\u062d\u0635 \u0634\u0643\u0644 \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0641\u0642\u0637\u060c \u0645\u0627 \u0641\u064a\u0647 \u0623\u064a \u0645\u0639\u0644\u0648\u0645\u0629 \u062d\u0642\u064a\u0642\u064a\u0629.",
+    "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    "imdisplayname": "Test Person One",
+    "composetime": "2026-11-10T07:44:54.4060000Z",
+    "originalarrivaltime": "2026-11-10T07:44:54.4060000Z",
+    "properties": {
+      "mentions": "[]",
+      "cards": "[]",
+      "links": "[]",
+      "files": "[]",
+      "formatVariant": "TEAMS",
+      "languageStamp": "languages=en:100;de:91;nl:88;length:92;&detector=Bling"
+    }
+  },
+  {
+    "sequenceId": 399,
+    "conversationid": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "contenttype": "text",
+    "type": "Message",
+    "fromFamilyNameInToken": "One",
+    "fromGivenNameInToken": "PersonFive",
+    "fromDisplayNameInToken": "Test Person Two",
+    "id": "1784296455705",
+    "clientmessageid": "7179294208227557663",
+    "version": "1784296455705",
+    "messagetype": "RichText/Html",
+    "content": "\u0647\u0627\u062f\u0627 \u0646\u0635 \u062a\u062c\u0631\u064a\u0628\u064a \u0644\u0641\u062d\u0635 \u0634\u0643\u0644 \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0641\u0642\u0637\u060c \u0645\u0627 \u0641\u064a\u0647 \u0623\u064a \u0645\u0639\u0644\u0648\u0645\u0629 \u062d\u0642\u064a\u0642\u064a\u0629.",
+    "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "imdisplayname": "",
+    "composetime": "2026-11-10T07:40:55.7050000Z",
+    "originalarrivaltime": "2026-11-10T07:40:55.7050000Z",
+    "properties": {
+      "languageStamp": "languages=ar:100;fa:59;ku:51;length:603;&detector=Bling"
+    }
+  },
+  {
+    "sequenceId": 398,
+    "conversationid": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "contenttype": "Text",
+    "type": "Message",
+    "amsreferences": [],
+    "fromFamilyNameInToken": "Two",
+    "fromGivenNameInToken": "PersonOne",
+    "fromDisplayNameInToken": "Test Person One",
+    "id": "1784295142543",
+    "clientmessageid": "1678499763400631672",
+    "version": "1784295142543",
+    "messagetype": "RichText/Html",
+    "content": "\u0647\u0627\u062f\u0627 \u0646\u0635 \u062a\u062c\u0631\u064a\u0628\u064a \u0644\u0641\u062d\u0635 \u0634\u0643\u0644 \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0641\u0642\u0637\u060c \u0645\u0627 \u0641\u064a\u0647 \u0623\u064a \u0645\u0639\u0644\u0648\u0645\u0629 \u062d\u0642\u064a\u0642\u064a\u0629.",
+    "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    "imdisplayname": "Test Person One",
+    "composetime": "2026-11-10T07:19:02.5430000Z",
+    "originalarrivaltime": "2026-11-10T07:19:02.5430000Z",
+    "properties": {
+      "mentions": "[]",
+      "cards": "[]",
+      "links": "[]",
+      "files": "[]",
+      "formatVariant": "TEAMS",
+      "languageStamp": "languages=en:100;id:69;fil:65;length:1000;&detector=Bling"
+    }
+  },
+  {
+    "sequenceId": 397,
+    "conversationid": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "contenttype": "text",
+    "type": "Message",
+    "fromFamilyNameInToken": "One",
+    "fromGivenNameInToken": "PersonFive",
+    "fromDisplayNameInToken": "Test Person Two",
+    "id": "1784294981086",
+    "clientmessageid": "7636533029132863064",
+    "version": "1784294981086",
+    "messagetype": "RichText/Html",
+    "content": "\u0647\u0627\u062f\u0627 \u0646\u0635 \u062a\u062c\u0631\u064a\u0628\u064a \u0644\u0641\u062d\u0635 \u0634\u0643\u0644 \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0641\u0642\u0637\u060c \u0645\u0627 \u0641\u064a\u0647 \u0623\u064a \u0645\u0639\u0644\u0648\u0645\u0629 \u062d\u0642\u064a\u0642\u064a\u0629.",
+    "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "imdisplayname": "",
+    "composetime": "2026-11-10T07:16:21.0860000Z",
+    "originalarrivaltime": "2026-11-10T07:16:21.0860000Z",
+    "properties": {
+      "languageStamp": "languages=ar:100;fa:46;ku:42;length:785;&detector=Bling"
+    }
+  },
+  {
+    "sequenceId": 396,
+    "conversationid": "19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "conversationLink": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2",
+    "contenttype": "Text",
+    "type": "Message",
+    "amsreferences": [],
+    "fromFamilyNameInToken": "Two",
+    "fromGivenNameInToken": "PersonOne",
+    "fromDisplayNameInToken": "Test Person One",
+    "id": "1784292322912",
+    "clientmessageid": "2727089344272475111",
+    "version": "1784292322912",
+    "messagetype": "RichText/Html",
+    "content": "\u0647\u0627\u062f\u0627 \u0646\u0635 \u062a\u062c\u0631\u064a\u0628\u064a \u0644\u0641\u062d\u0635 \u0634\u0643\u0644 \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0641\u0642\u0637\u060c \u0645\u0627 \u0641\u064a\u0647 \u0623\u064a \u0645\u0639\u0644\u0648\u0645\u0629 \u062d\u0642\u064a\u0642\u064a\u0629.",
+    "from": "https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/contacts/8:orgid:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    "imdisplayname": "Test Person One",
+    "composetime": "2026-11-10T06:32:02.9120000Z",
+    "originalarrivaltime": "2026-11-10T06:32:02.9120000Z",
+    "properties": {
+      "mentions": "[{\"@type\":\"http://schema.skype.com/Mention\",\"itemid\":0,\"mri\":\"8:orgid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\",\"mentionType\":\"person\",\"displayName\":\"Test Person Two\"}]",
+      "cards": "[]",
+      "links": "[]",
+      "files": "[]",
+      "formatVariant": "TEAMS",
+      "languageStamp": "languages=ar:100;fa:75;ps:60;length:62;&detector=Bling"
+    }
+  }
+]

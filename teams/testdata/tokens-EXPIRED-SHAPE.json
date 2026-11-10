@@ -1,0 +1,15 @@
+{
+  "ic3": {
+    "secret": "<REDACTED-SECRET>",
+    "expires_on": "1794303571"
+  },
+  "search": {
+    "secret": "<REDACTED-SECRET>",
+    "expires_on": "1794225759"
+  },
+  "presence": {
+    "secret": "<REDACTED-SECRET>",
+    "expires_on": "1794298485"
+  },
+  "region": "amer"
+}

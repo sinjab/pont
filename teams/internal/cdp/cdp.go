@@ -1,0 +1,383 @@
+// Package cdp implements the raw Chrome DevTools Protocol lane used for
+// the token harvest, FluidEmbedCard fetches, and SharePoint token
+// interception — no Playwright, no Node: a real Google Chrome launched
+// via `open -na "Google Chrome" --args --remote-debugging-port=<port>
+// --user-data-dir=<profile> --no-first-run [--headless=new] about:blank`,
+// driven over the DevTools HTTP + WebSocket endpoints.
+package cdp
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// DevTools describes one browser target (from /json/list).
+type DevTools struct {
+	ID           string `json:"id"`
+	Type         string `json:"type"`
+	WebsocketURL string `json:"webSocketDebuggerUrl"`
+	URL          string `json:"url"`
+}
+
+// Conn is a CDP session attached to a page target.
+type Conn struct {
+	ws   *websocket.Conn
+	next int64
+	mu   sync.Mutex
+	// pending receives the next response for a request id.
+	pending map[int64]chan *rpcResp
+	evMu    sync.Mutex
+	events  chan *Event
+	closed  chan struct{}
+	closeMu sync.Once
+}
+
+type rpcReq struct {
+	ID     int64       `json:"id"`
+	Method string      `json:"method"`
+	Params interface{} `json:"params,omitempty"`
+}
+
+// rpcResp answers a call (Result set) OR carries an unsolicited event
+// (Method + Params set — CDP events put their payload in "params",
+// NOT "result").
+type rpcResp struct {
+	ID     int64           `json:"id"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+// Event is an unsolicited CDP notification (payload from "params").
+type Event struct {
+	Method string
+	Params json.RawMessage
+}
+
+// readLimit bounds a single CDP frame (network events can be large;
+// the library default is 32 KiB and KILLS the connection on exceed).
+const readLimit = 64 << 20 // 64 MiB
+
+// debugPortAlive reports whether a Chrome debug endpoint answers on
+// the port (an already-running browser we can ATTACH to — never kill
+// one we did not launch).
+func debugPortAlive(ctx context.Context, port int) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		fmt.Sprintf("http://127.0.0.1:%d/json/version", port), nil)
+	if err != nil {
+		return false
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// LaunchChrome starts a NEW real Google Chrome with remote debugging.
+// headless adds --headless=new (the silent harvest/download lane);
+// interactive login omits it so the operator can sign in. `open -na`
+// exits as soon as LaunchServices accepts — Run() reaps the launcher
+// child instead of leaving a zombie.
+func LaunchChrome(port int, profileDir string, headless bool) error {
+	args := []string{
+		"-na", "Google Chrome", "--args",
+		fmt.Sprintf("--remote-debugging-port=%d", port),
+		"--user-data-dir=" + profileDir,
+		"--no-first-run",
+	}
+	if headless {
+		args = append(args, "--headless=new")
+	}
+	args = append(args, "about:blank")
+	return exec.Command("open", args...).Run()
+}
+
+// EnsureChrome attaches to a browser already listening on the port, or
+// launches one. Returns whether THIS call launched it — the only case
+// in which the caller may later KillChrome (a headed login window
+// somebody else opened must never be killed by a background refresh).
+func EnsureChrome(ctx context.Context, port int, profileDir string, headless bool) (launched bool, err error) {
+	if debugPortAlive(ctx, port) {
+		return false, nil
+	}
+	if err := LaunchChrome(port, profileDir, headless); err != nil {
+		return false, fmt.Errorf("launch chrome: %w", err)
+	}
+	return true, nil
+}
+
+// KillChrome terminates every Chrome started with EXACTLY this debug
+// port (the regex anchors the port so 9341 never matches 93410–93419).
+// Only call this when EnsureChrome reported launched=true.
+func KillChrome(port int) {
+	pattern := fmt.Sprintf(`--remote-debugging-port=%d( |$)`, port)
+	out, err := exec.Command("pgrep", "-f", pattern).Output()
+	if err != nil {
+		return // no matches — nothing to kill
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !regexp.MustCompile(`^[0-9]+$`).MatchString(line) {
+			continue
+		}
+		_ = exec.Command("kill", line).Run()
+	}
+}
+
+// listTargets fetches /json/list from the debug port (bounded client).
+func listTargets(ctx context.Context, port int) ([]DevTools, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		fmt.Sprintf("http://127.0.0.1:%d/json/list", port), nil)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var targets []DevTools
+	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
+		return nil, err
+	}
+	return targets, nil
+}
+
+// Attach waits for the debug endpoint to answer, picks a page target,
+// and opens the WebSocket session.
+func Attach(ctx context.Context, port int) (*Conn, error) {
+	deadline := time.Now().Add(20 * time.Second)
+	var lastErr error
+	for {
+		targets, err := listTargets(ctx, port)
+		if err == nil {
+			for _, t := range targets {
+				if t.Type == "page" && t.WebsocketURL != "" {
+					return dial(ctx, t.WebsocketURL)
+				}
+			}
+			lastErr = fmt.Errorf("no page target on port %d", port)
+		} else {
+			lastErr = err
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("cdp attach: %w", lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func dial(ctx context.Context, url string) (*Conn, error) {
+	ws, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	ws.SetReadLimit(readLimit)
+	c := &Conn{
+		ws:      ws,
+		pending: map[int64]chan *rpcResp{},
+		events:  make(chan *Event, 128),
+		closed:  make(chan struct{}),
+	}
+	go c.readLoop()
+	return c, nil
+}
+
+func (c *Conn) readLoop() {
+	// The reader is the event channel's sole producer — closing here
+	// releases consumers ranging over Events().
+	defer close(c.events)
+	defer c.closeMu.Do(func() { close(c.closed) })
+	for {
+		msgType, data, err := c.ws.Read(context.Background())
+		if err != nil {
+			return
+		}
+		if msgType != websocket.MessageText {
+			continue
+		}
+		var r rpcResp
+		if err := json.Unmarshal(data, &r); err != nil {
+			continue
+		}
+		if r.Method != "" {
+			// Unsolicited event: payload lives in "params".
+			c.evMu.Lock()
+			select {
+			case c.events <- &Event{Method: r.Method, Params: r.Params}:
+			default: // event queue full — drop; callers poll state instead
+			}
+			c.evMu.Unlock()
+			continue
+		}
+		c.mu.Lock()
+		ch, ok := c.pending[r.ID]
+		if ok {
+			delete(c.pending, r.ID)
+		}
+		c.mu.Unlock()
+		if ok {
+			ch <- &r
+		}
+	}
+}
+
+// Close terminates the WebSocket session.
+func (c *Conn) Close() error {
+	err := c.ws.Close(websocket.StatusNormalClosure, "")
+	c.closeMu.Do(func() { close(c.closed) })
+	return err
+}
+
+// Events exposes the unsolicited-event stream (e.g. Network domain).
+// The channel closes when the connection dies.
+func (c *Conn) Events() <-chan *Event { return c.events }
+
+// Call sends a CDP command and awaits its response, bounded by BOTH
+// the caller context and a per-call timeout; a dead connection (Chrome
+// killed/crashed) returns promptly instead of hanging forever.
+func (c *Conn) Call(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	c.mu.Lock()
+	c.next++
+	id := c.next
+	ch := make(chan *rpcResp, 1)
+	c.pending[id] = ch
+	c.mu.Unlock()
+	// The pending entry is removed on EVERY exit path.
+	defer func() {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+	}()
+
+	payload, err := json.Marshal(rpcReq{ID: id, Method: method, Params: params})
+	if err != nil {
+		return nil, err
+	}
+	wctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if err := c.ws.Write(wctx, websocket.MessageText, payload); err != nil {
+		return nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-wctx.Done():
+		return nil, fmt.Errorf("cdp %s: timed out", method)
+	case <-c.closed:
+		return nil, fmt.Errorf("cdp %s: connection closed", method)
+	case r := <-ch:
+		if r.Error != nil {
+			return nil, fmt.Errorf("cdp %s: %s", method, r.Error.Message)
+		}
+		return r.Result, nil
+	}
+}
+
+// Navigate loads a URL in the attached page and waits for the
+// navigation to be issued.
+func (c *Conn) Navigate(ctx context.Context, url string) error {
+	_, err := c.Call(ctx, "Page.navigate", map[string]string{"url": url})
+	return err
+}
+
+// EvaluateResult is the Runtime.evaluate reply envelope.
+type EvaluateResult struct {
+	Result struct {
+		Type  string          `json:"type"`
+		Value json.RawMessage `json:"value"`
+	} `json:"result"`
+	ExceptionDetails *struct {
+		Text string `json:"text"`
+	} `json:"exceptionDetails"`
+}
+
+// Evaluate runs JavaScript in the page (awaitPromise for async code) and
+// returns the JSON value the expression resolved to. Value is nil for
+// undefined results.
+func (c *Conn) Evaluate(ctx context.Context, expression string) (json.RawMessage, error) {
+	out, err := c.Call(ctx, "Runtime.evaluate", map[string]interface{}{
+		"expression":    expression,
+		"awaitPromise":  true,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var ev EvaluateResult
+	if err := json.Unmarshal(out, &ev); err != nil {
+		return nil, err
+	}
+	if ev.ExceptionDetails != nil {
+		return nil, fmt.Errorf("cdp evaluate: %s", ev.ExceptionDetails.Text)
+	}
+	return ev.Result.Value, nil
+}
+
+// EvaluateString runs the expression and returns its string value.
+func (c *Conn) EvaluateString(ctx context.Context, expression string) (string, error) {
+	v, err := c.Evaluate(ctx, expression)
+	if err != nil {
+		return "", err
+	}
+	if v == nil {
+		return "", nil
+	}
+	var s string
+	if err := json.Unmarshal(v, &s); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+// Download fetches a URL inside the page with credentials included and
+// returns the bytes (base64 bridge via fetch/arrayBuffer).
+func (c *Conn) Download(ctx context.Context, url string) ([]byte, error) {
+	expr := fmt.Sprintf(`(async () => {
+		const r = await fetch(%q, {credentials: 'include'});
+		if (!r.ok) { throw new Error('HTTP ' + r.status); }
+		const buf = await r.arrayBuffer();
+		let bin = '';
+		const bytes = new Uint8Array(buf);
+		const chunk = 0x8000;
+		for (let i = 0; i < bytes.length; i += chunk) {
+			bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+		}
+		return btoa(bin);
+	})()`, url)
+	b64, err := c.EvaluateString(ctx, expr)
+	if err != nil {
+		return nil, err
+	}
+	return base64Decode(b64)
+}
+
+func base64Decode(s string) ([]byte, error) {
+	s = strings.TrimSpace(s)
+	if m := len(s) % 4; m != 0 {
+		s += strings.Repeat("=", 4-m)
+	}
+	return base64.StdEncoding.DecodeString(s)
+}

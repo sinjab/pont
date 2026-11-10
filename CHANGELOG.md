@@ -5,6 +5,98 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **teamsctl: ic3 Bearer host allowlist.** `media` downloads attach the
+  token only to `*.asyncgw.teams.microsoft.com` / `*.asm.skype.com`
+  (media URLs come from chat messages — any other host, and any
+  redirect out of the allowlist, is refused before contact).
+  Transport errors print with URL query strings redacted (tempauth
+  credentials live there).
+- **teams: permanent PII/secret scanner** (`internal/scrub`) over all
+  module text files: known real identifiers, flagged names/emails/
+  hosts, base64 payloads decoding to flagged content or Arabic+URL
+  shapes, and any non-synthetic GUID. All testdata/tests scrubbed to
+  synthetic values (the Swift-card base64 payload included).
+
+### Fixed
+
+- **teamsctl: `--json` prints the top-level array** (the fixture
+  contract) instead of the API envelope object; items are byte-
+  preserved raw, merged across all fetched pages (id-deduped, cursor
+  guarded), with `-n` applied after the merge; golden command tests
+  pin chats/messages output to the fixtures item-by-item. Output no
+  longer HTML-escapes content (`\u003c` soup broke parity).
+- **teamsctl: `--dry-run` can no longer become a live send** — a value
+  flag whose next arg is a flag (`send --html --dry-run`) is a loud
+  usage error instead of swallowing the flag as the value.
+- **teamsctl: `edit` single-wrap parity** — one shared content builder
+  for dry-run and the wire (plain text wrapped + HTML-escaped exactly
+  once; the double `<p><p>` divergence is gone). Plain sends escape
+  literal markup (documented divergence from the fork).
+- **teamsctl: `dm` refuses ambiguous people matches** (lists
+  candidates + the MRI escape hatch) and parses flags (`--dry-run`
+  no longer ships as message text).
+- **teamsctl: send receipts are required** — a 2xx with no Arrival id
+  is an "indeterminate write outcome" error (re-read + verify, never
+  blind re-send).
+- **teamsctl CDP/auth lanes:** events decode their payload from
+  `params` (SharePoint interception was dead on arrival); calls
+  bounded by timeouts + connection-closed (no hangs on browser death);
+  64 MiB read limit; launcher reaped; Chrome kill regex anchors the
+  port exactly and only kills browsers the process launched
+  (attach-first ownership); silent refresh cools down after a failure
+  (watch no longer relaunches Chrome every tick).
+- **teamsctl harvest:** JS scans guard every `JSON.parse`, pick the
+  matching token with the latest unexpired `expiresOn`, and the
+  readiness probe requires a live entry (stale profiles no longer
+  pass); `JWTExpiry` returns 0 instead of fabricating now+1h; a
+  region-detection miss no longer clobbers the stored region.
+- **teamsctl token store:** atomic saves (temp file + rename, 0600
+  forced every time), locked read-merge-write updates, and an account
+  change (ic3 identity swap) clears the previous identity's dependent
+  search/presence/SharePoint credentials.
+- **teamsctl watch:** per-conversation id cursors (no duplicate
+  re-emission), chronological event order, initial sync batch emitted,
+  thread deltas fetched on LastMessage change (bursts no longer lose
+  intervening messages).
+- **teamsctl rendering:** rune-based truncation (Arabic previews stay
+  valid UTF-8), own-message sender renders blank (not "Unknown"),
+  captioned attachments keep their routing flags, voice cards
+  classify from the top-level contentType, `fluid` timeout is an
+  error (never silent empty output), react/media/file/fluid lookups
+  paginate (200×5) instead of a single 30–60-message window, full-id
+  resolution no longer needs a loadable chat index, `printJSON`
+  propagates writer errors, and JSON output writer failures exit
+  non-zero.
+- **CI:** `make test` now runs the teams sibling tests too.
+
+### Added
+
+- **`teams/` sibling module (binary `teamsctl`, provisional name) —
+  Microsoft Teams personal chats with full command parity to the
+  unofficial teams-cli fork** (integration branch `e08b507`). Own
+  `go.mod` (the `meta/` pattern), no CGO, one dependency
+  (`coder/websocket`, for the raw CDP lane); stateless JSON caches
+  mirroring the fork's `~/.teams-cli/tokens.json` +
+  `last_chats.json` shapes. Command surface: `login`/`logout`,
+  `chats`, `messages`, `send` (`--html`/`--html-file`/`--dry-run`),
+  `dm`, `members`, `find`, `edit`, `delete`, `react`, `media`, `file`,
+  `send-voice`, `send-file`, `fluid`, `watch` (JSONL), `activity`,
+  `recordings`, `transcript`. Browser lanes (token harvest, Fluid
+  fetch, SharePoint interception) ride raw CDP on a real Chrome — no
+  Node/Playwright. Trap-catalog laws encoded and unit-tested:
+  chat-id resolution (full-id passthrough, ≥4-char suffix fallback,
+  ambiguity refusal, churn-proofing), int64 `clientmessageid`,
+  chatsvc header family, token expiry + never-save-expired-harvest,
+  UTC table timestamps, tombstone surfacing, dry-run never sends.
+  `messages`/`chats --json` print the raw API body — shape-identical
+  to the redacted live fixtures, round-trip-proven key-by-key in
+  tests. Build/test: `make build-teams` / `make test-teams` (phase 1
+  — build + unit tests only; live smoke is phase 2, operator-gated).
+
 ## [2.5.0] - 2026-10-25
 
 ### Added
