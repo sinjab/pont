@@ -7,6 +7,7 @@
 package cdp
 
 import (
+	"os"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -96,8 +97,29 @@ func debugPortAlive(ctx context.Context, port int) bool {
 // exits as soon as LaunchServices accepts — Run() reaps the launcher
 // child instead of leaving a zombie.
 func LaunchChrome(port int, profileDir string, headless bool) error {
+	// Direct binary launch, NOT `open -na "Google Chrome" --args …`:
+	// on macOS, `open --args` flags only apply on a COLD app launch —
+	// when the user's main Chrome is already running, `open -na`
+	// forwards to it and the debug-port/user-data-dir args are silently
+	// IGNORED (proven live Nov 10 2026: attach refused while the main
+	// Chrome ran). The binary path with its own user-data-dir always
+	// starts a separate instance.
+	bin := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	if _, err := os.Stat(bin); err != nil {
+		// Fall back to the open lane only if the binary moved.
+		args := []string{
+			"-na", "Google Chrome", "--args",
+			fmt.Sprintf("--remote-debugging-port=%d", port),
+			"--user-data-dir=" + profileDir,
+			"--no-first-run",
+		}
+		if headless {
+			args = append(args, "--headless=new")
+		}
+		args = append(args, "about:blank")
+		return exec.Command("open", args...).Run()
+	}
 	args := []string{
-		"-na", "Google Chrome", "--args",
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--user-data-dir=" + profileDir,
 		"--no-first-run",
@@ -106,7 +128,8 @@ func LaunchChrome(port int, profileDir string, headless bool) error {
 		args = append(args, "--headless=new")
 	}
 	args = append(args, "about:blank")
-	return exec.Command("open", args...).Run()
+	cmd := exec.Command(bin, args...)
+	return cmd.Start()
 }
 
 // EnsureChrome attaches to a browser already listening on the port, or

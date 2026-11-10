@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -97,19 +98,39 @@ func BuildMessageBody(content string, html bool, amsReferences *[]string, proper
 }
 
 // PostResult is the send receipt envelope (capitalized keys — the POST
-// answers OriginalArrivalTime, NOT the lowercase GET shape).
+// answers OriginalArrivalTime, NOT the lowercase GET shape). The live
+// API sends the field as a NUMBER (epoch-ms string value arrives as a
+// JSON number — proven live Nov 10 2026, Kinda smoke: "cannot unmarshal
+// number into Go struct field"), so it tolerates both forms.
 type PostResult struct {
-	OriginalArrivalTime string `json:"OriginalArrivalTime"`
+	OriginalArrivalTime flexibleString `json:"OriginalArrivalTime"`
 }
+
+// flexibleString accepts a JSON string or number (the string-or-number
+// law from tokens.go expires_on, applied to the send receipt).
+type flexibleString struct {
+	s string
+}
+
+func (f *flexibleString) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) > 0 && b[0] == '"' {
+		return json.Unmarshal(b, &f.s)
+	}
+	f.s = string(b) // number (or null → empty-ish literal)
+	return nil
+}
+
+func (f flexibleString) String() string { return f.s }
 
 // Arrival returns the receipt id ("ok" when the server sent none —
 // PostMessage errors on that case, so this is only a display
 // fallback).
 func (p PostResult) Arrival() string {
-	if p.OriginalArrivalTime == "" {
+	if p.OriginalArrivalTime.s == "" {
 		return "ok"
 	}
-	return p.OriginalArrivalTime
+	return p.OriginalArrivalTime.s
 }
 
 // PostMessage posts a message and returns the Arrival receipt. LAW: a
@@ -133,7 +154,7 @@ func PostMessage(ctx context.Context, c *Client, conversationID string, body Mes
 			"send accepted but the receipt was unreadable (%v) — indeterminate write outcome: "+
 				"re-read the thread (`messages <chat> --json`) and verify by id before any retry; never blind re-send", err)
 	}
-	if result.OriginalArrivalTime == "" {
+	if result.OriginalArrivalTime.s == "" {
 		return nil, fmt.Errorf(
 			"send accepted but no Arrival receipt returned — indeterminate write outcome: " +
 				"re-read the thread (`messages <chat> --json`) and verify by id before any retry; never blind re-send")
