@@ -87,7 +87,7 @@ func (d *DB) OldestMessageForChat(chatJID string) (Message, error) {
 		       COALESCE(m.sender_name, l.name) as sender_name,
 		       m.content, m.timestamp, m.is_from_me,
 		       m.media_type, m.filename, c.name as chat_name,
-		       m.reply_to_id, m.reply_to_text, m.vcard
+		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded
 		FROM messages m
 		LEFT JOIN chats c ON m.chat_jid = c.jid
 		LEFT JOIN lid_mappings l ON m.sender = l.lid
@@ -114,7 +114,7 @@ func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 		       COALESCE(m.sender_name, l.name) as sender_name,
 		       m.content, m.timestamp, m.is_from_me,
 		       m.media_type, m.filename, c.name as chat_name,
-		       m.reply_to_id, m.reply_to_text, m.vcard
+		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded
 		FROM messages m
 		LEFT JOIN chats c ON m.chat_jid = c.jid
 		LEFT JOIN lid_mappings l ON m.sender = l.lid
@@ -169,7 +169,7 @@ func (d *DB) SearchMessages(opts SearchMessagesOptions) ([]Message, error) {
 		       COALESCE(m.sender_name, l.name) as sender_name,
 		       m.content, m.timestamp, m.is_from_me,
 		       m.media_type, m.filename, c.name as chat_name,
-		       m.reply_to_id, m.reply_to_text, m.vcard
+		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded
 		FROM messages m
 		JOIN messages_fts fts ON m.rowid = fts.rowid
 		LEFT JOIN chats c ON m.chat_jid = c.jid
@@ -245,8 +245,9 @@ func (d *DB) scanMessages(query string, args []any) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		var senderName, content, mediaType, filename, chatName, replyToID, replyToText, vcard sql.NullString
+		var isForwarded sql.NullBool
 
-		if err := rows.Scan(&m.ID, &m.ChatJID, &m.Sender, &senderName, &content, &m.Timestamp, &m.IsFromMe, &mediaType, &filename, &chatName, &replyToID, &replyToText, &vcard); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChatJID, &m.Sender, &senderName, &content, &m.Timestamp, &m.IsFromMe, &mediaType, &filename, &chatName, &replyToID, &replyToText, &vcard, &isForwarded); err != nil {
 			continue
 		}
 
@@ -273,6 +274,9 @@ func (d *DB) scanMessages(query string, args []any) ([]Message, error) {
 		}
 		if vcard.Valid && vcard.String != "" {
 			m.VCard = &vcard.String
+		}
+		if isForwarded.Valid {
+			m.IsForwarded = &isForwarded.Bool
 		}
 
 		messages = append(messages, m)

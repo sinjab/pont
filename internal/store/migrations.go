@@ -138,6 +138,29 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		version: 7,
+		name:    "is_forwarded column (protocol ContextInfo.IsForwarded; new records only, legacy rows NULL)",
+		fn: func(db execer) error {
+			// Forwarded vs original was INVISIBLE in the store: the
+			// protocol sets ContextInfo.IsForwarded on every forward,
+			// but ingest dropped it — so a forwarded voice note was
+			// indistinguishable from the sender's own words (proven
+			// Nov 11 2026: an MP's voice note forwarded by a partner
+			// had to be attributed by content analysis alone).
+			// is_forwarded persists the protocol's own flag:
+			// 1 = forwarded, 0 = original (a positive protocol fact),
+			// NULL = pre-v7 legacy rows (never-guess rule). The tri-
+			// state survives re-ingest: the upsert guard overwrites
+			// only when the fresh event carries the field.
+			if _, err := db.Exec(`ALTER TABLE messages ADD COLUMN is_forwarded INTEGER`); err != nil {
+				if !strings.Contains(err.Error(), "duplicate column name") {
+					return fmt.Errorf("add is_forwarded: %w", err)
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // migrateDB applies pending migrations, each in its own transaction with

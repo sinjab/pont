@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`is_forwarded` message field (store migration v7).** Incoming and
+  history-synced messages now persist the protocol's own
+  `ContextInfo.IsForwarded` flag: `true` = forwarded, `false` =
+  original (both positive protocol facts), absent = pre-v7 legacy row
+  (never guessed). Surfaces in `messages` / `search` / `export` /
+  `context` output across all formats. A forwarded voice note is no
+  longer indistinguishable from the sender's own words.
+
 ### Security
 
 - **teamsctl: ic3 Bearer host allowlist.** `media` downloads attach the

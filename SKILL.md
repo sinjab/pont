@@ -84,9 +84,10 @@ Use `whatsapp chats` to look up JIDs.
 
 | Field      | Format                                     |
 | ---------- | ------------------------------------------ |
-| timestamp  | ISO8601 UTC (e.g., `2025-12-15T10:30:00Z`) |
-| jid        | WhatsApp JID (see JID Types above)         |
-| is_from_me | boolean                                    |
+| timestamp    | ISO8601 UTC (e.g., `2025-12-15T10:30:00Z`) |
+| jid          | WhatsApp JID (see JID Types above)         |
+| is_from_me   | boolean                                    |
+| is_forwarded | optional boolean: `true` forwarded, `false` original (protocol ContextInfo.IsForwarded); absent = pre-v7 legacy row |
 
 ## Common Patterns
 

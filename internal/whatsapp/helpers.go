@@ -117,6 +117,52 @@ func extractReplyInfo(m *waE2E.Message) (replyToID, replyToText string) {
 	return replyToID, replyToText
 }
 
+// contextInfoOf walks the concrete message wrappers to the shared
+// ContextInfo, the same type set extractReplyInfo covers (replies can
+// ride any wrapper, and so can the forwarded flag).
+func contextInfoOf(m *waE2E.Message) *waE2E.ContextInfo {
+	if m == nil {
+		return nil
+	}
+	switch {
+	case m.GetExtendedTextMessage() != nil:
+		return m.GetExtendedTextMessage().GetContextInfo()
+	case m.GetImageMessage() != nil:
+		return m.GetImageMessage().GetContextInfo()
+	case m.GetVideoMessage() != nil:
+		return m.GetVideoMessage().GetContextInfo()
+	case m.GetAudioMessage() != nil:
+		return m.GetAudioMessage().GetContextInfo()
+	case m.GetDocumentMessage() != nil:
+		return m.GetDocumentMessage().GetContextInfo()
+	case m.GetStickerMessage() != nil:
+		return m.GetStickerMessage().GetContextInfo()
+	case m.GetLocationMessage() != nil:
+		return m.GetLocationMessage().GetContextInfo()
+	case m.GetContactMessage() != nil:
+		return m.GetContactMessage().GetContextInfo()
+	case m.GetLiveLocationMessage() != nil:
+		return m.GetLiveLocationMessage().GetContextInfo()
+	case m.GetPollCreationMessage() != nil:
+		return m.GetPollCreationMessage().GetContextInfo()
+	}
+	return nil
+}
+
+// extractForwardInfo returns the protocol's own forwarded flag
+// (store column is_forwarded, migration v7). Tri-state, verbatim from
+// ContextInfo.IsForwarded: true = forwarded, false = original (both
+// positive protocol facts), nil = event carries no ContextInfo (store
+// NULL, never guessed). A forwarded voice note is then
+// distinguishable from the sender's own words at ingest time.
+func extractForwardInfo(m *waE2E.Message) *bool {
+	ctx := contextInfoOf(m)
+	if ctx == nil {
+		return nil
+	}
+	return ctx.IsForwarded
+}
+
 // extractContactVCard extracts the raw vCard payload of a shared
 // contact card. extractTextContent renders only the "👤 display name"
 // line; the card's phone numbers ride this body (store column vcard,

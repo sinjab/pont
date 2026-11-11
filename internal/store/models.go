@@ -33,6 +33,11 @@ type Message struct {
 	// Legacy rows keep NULL (migration v4; new records only).
 	ReplyToID   *string `json:"reply_to_id,omitempty"`
 	ReplyToText *string `json:"reply_to_text,omitempty"`
+	// Protocol forwarded flag (ContextInfo.IsForwarded), verbatim
+	// tri-state: true = forwarded, false = original, nil = pre-v7
+	// legacy row (never guessed). A forwarded message is then
+	// distinguishable from the sender's own words at read time.
+	IsForwarded *bool   `json:"is_forwarded,omitempty"`
 	ChatName    *string `json:"chat_name,omitempty"`
 }
 
