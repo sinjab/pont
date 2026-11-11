@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`phones` message field (read-time, no migration).** Contact-card
+  rows surface their dialable numbers in every output format:
+  `ParseVCardPhones` parses the stored vcard's TEL entries at scan
+  time, so legacy vcard rows (migration v6) become readable too. A
+  shared number is visible at `messages` time instead of hiding in
+  the `vcard` column behind a "👤 name" content line (receipt: a
+  forwarded director's contact card read as "no number arrived",
+  Nov 11 2026).
 - **`is_forwarded` message field (store migration v7).** Incoming and
   history-synced messages now persist the protocol's own
   `ContextInfo.IsForwarded` flag: `true` = forwarded, `false` =

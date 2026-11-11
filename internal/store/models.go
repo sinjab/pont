@@ -28,6 +28,10 @@ type Message struct {
 	// protocol (display name stays in Content as "👤 name"; the phone
 	// numbers live here). Legacy rows keep NULL (migration v6).
 	VCard *string `json:"vcard,omitempty"`
+	// Dialable numbers parsed read-time from VCard (no migration):
+	// a shared contact's phone is visible in every output format the
+	// moment the row is listed, legacy vcard rows included.
+	Phones []string `json:"phones,omitempty"`
 	// Quoted-reply target (protocol ContextInfo.StanzaId) plus a text
 	// snapshot of the quoted message, when this message is a reply.
 	// Legacy rows keep NULL (migration v4; new records only).

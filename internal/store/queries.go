@@ -274,6 +274,7 @@ func (d *DB) scanMessages(query string, args []any) ([]Message, error) {
 		}
 		if vcard.Valid && vcard.String != "" {
 			m.VCard = &vcard.String
+			m.Phones = ParseVCardPhones(vcard.String)
 		}
 		if isForwarded.Valid {
 			m.IsForwarded = &isForwarded.Bool
