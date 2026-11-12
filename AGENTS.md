@@ -20,7 +20,7 @@ make build-teams                    # Build teamsctl (Teams sibling)
 make test-teams                     # Test the teams sibling
 ```
 
-Sibling modules (`meta/`, `teams/`) build/test standalone (`cd meta|teams && go build ./...`); no CGO for `teams/`.
+Sibling modules (`meta/`, `teams/`) build/test standalone (`cd meta|teams && go build ./...`); no CGO for `teams/`. `teams/` is the fastest feedback loop in the repo (CGO-free) — useful for agents prioritizing verification.
 
 ## Architecture
 
@@ -86,7 +86,11 @@ operator-gated (phase 2), and teamsctl dev runtime state stays under
 teams test fixtures live in `teams/testdata/` and are enforced synthetic by
 `internal/scrub` — new fixtures must pass that scanner (single-char-repeat
 GUIDs, no real names/emails/hosts, no unscanned base64 payloads).
+CDP-lane tests must never touch live port 9341 or any real Chrome — test
+the detection/decision logic through seams and httptest servers (recovery
+code can terminate processes; a test reaching the live lane could kill the
+operator's Chrome).
 
 ### Data Units
 
-All timestamps ISO8601 UTC. JIDs: `phone@s.whatsapp.net` (individual), `id@g.us` (group).
+All timestamps ISO8601 UTC, stored/emitted; teams table renders may convert via `--tz` (raw `--json` fields and cached indexes stay UTC — do not "fix" the zone render back to hardcoded UTC). JIDs: `phone@s.whatsapp.net` (individual), `id@g.us` (group).
