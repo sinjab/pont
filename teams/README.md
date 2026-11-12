@@ -30,8 +30,8 @@ Or directly: `cd teams && go build ./... && go test ./...`
 |---|---|
 | `login [--headed]` | harvest ic3/search/presence tokens from a logged-in Chrome profile via CDP. Default lane is headless (`--headless=new` — silent harvest from an existing session); `--headed` for an interactive sign-in. Refuses to save an expired harvest (see auth laws). |
 | `logout` | removes tokens AND the browser profile — destructive to the auto-login lane (warning printed first). To refresh tokens, re-run `login` or `mv` the tokens file aside instead. |
-| `chats [-n N] [--json]` | conversation list; refreshes the chat index (`last_chats.json`). `--json` = raw API objects (system `48:` feeds included). |
-| `messages <chat> [-n N] [--json]` | thread read. `--json` is **NEWEST-first**, raw objects, ids/`content`/`originalarrivaltime`/`properties`/attachments/emotions intact — the verification tool for every structured send/edit/react. Table output is chronological, own messages show a blank sender. |
+| `chats [-n N] [--tz Z] [--json]` | conversation list; refreshes the chat index (`last_chats.json`, always UTC). `--tz <IANA-name>` renders the table Time column in a zone (e.g. `Asia/Dubai`); invalid zone = usage error, exit 2. `--json` = raw API objects (system `48:` feeds included). |
+| `messages <chat> [-n N] [--since E] [--tz Z] [--json]` | thread read. `--since <epoch-ms>` emits only messages with `originalarrivaltime` **>=** the epoch (boundary inclusive; table + `--json`) — the first-ingest history-flood guard (a first pull on an old DM registered 40 historical ids as NEW, Nov 12 2026; pass the ledger cursor). `--tz` renders table times in a zone. `--json` is **NEWEST-first**, raw objects, ids/`content`/`originalarrivaltime`/`properties`/attachments/emotions intact (always UTC) — the verification tool for every structured send/edit/react. Table output is chronological, own messages show a blank sender. |
 | `send <chat> [msg]` `--html H` \| `--html-file F` \| `--dry-run` | plain mode wraps in a single `<p>` (single-line only); HTML is posted **verbatim** (caller owns structure + escaping). Dry-run prints the exact body, sends nothing. |
 | `dm <user> <msg>` | open/use a 1:1 (people search by name/email, or an `8:orgid:` MRI directly), send a plain opener; prints the resolved thread id for follow-up `send --html-file`. |
 | `members <chat>` | thread roster (verify a thread before first use — a "Chat with X" title can be a group). |
@@ -79,6 +79,15 @@ content.
   AMS region from the `DISCOVER-REGION-GTM` key.
 - Tokens live ~1h. Every command auto-refreshes headlessly via the
   profile before reporting "no valid token".
+- **Stale-holder self-heal (Nov 12 2026):** a refresh can leave a
+  page-less headless Chrome corpse holding the debug port (~24h
+  recurrence; every command then failed "cdp attach: no page target").
+  Refresh-time attach now inspects the port holder: a process whose
+  cmdline carries BOTH our exact `--remote-debugging-port` and
+  `--user-data-dir=<profile>` argv tokens is our own stale instance —
+  terminated and replaced by a fresh launch, then the attach retries.
+  A holder that does not match (foreign server, unidentifiable
+  cmdline) is NEVER killed — the error names its PID + full cmdline.
 - **Expired-harvest law:** `login` checks `ic3.expires_on` before
   writing and refuses to save an already-expired harvest (the silent
   stale-profile trap), pointing at the recovery: `mv` the tokens file
@@ -132,9 +141,12 @@ During development all runtime state stays under `teams/dev-state/`
    (lifted verbatim from the fork bundle; the DELETE/react/AMS lanes
    ride the worker `clientinfo` variant). Bearer alone → 911.
 4. **Token TTL ~1h**, silent refresh, expired-harvest refusal (above).
-5. **Timestamps render UTC** in `chats`/`messages` tables (the API's
-   `originalarrivaltime` is UTC; callers add +4 for Dubai). `--json`
-   keeps the raw field. Documented, not "fixed".
+5. **Timestamps render UTC by default** in `chats`/`messages` tables
+   (the API's `originalarrivaltime` is UTC). `--tz <IANA-name>`
+   converts the TABLE render only (e.g. `--tz Asia/Dubai` replaces
+   hand-converted +4); `--json` keeps the raw field, and the
+   `last_chats.json` index stays canonical UTC. Invalid zone names are
+   usage errors (exit 2).
 6. **Forwarded messages** carry `properties.forwardTemplateId` +
    `amsreferences` — raw properties are preserved verbatim in `--json`
    for caller-side attribution.
@@ -156,6 +168,13 @@ During development all runtime state stays under `teams/dev-state/`
     come from chat messages, so any other host (and any redirect out
     of the allowlist) is refused before contact. Transport errors are
     printed with URL query strings redacted (tempauth lives there).
+11. **A first pull on an old thread is a history flood** — the API
+    returns full history with no new/old marker, so a ledger-side
+    first ingest registers every historical id as NEW (39–40 manual
+    dispositions: Nov 9 2026, Nov 12 2026 ×2). Ingest with
+    `messages --since <epoch-ms>` (the ledger cursor; boundary
+    inclusive) — absent/unparseable arrival times are kept, only
+    provably-old history drops.
 
 ## JSON compatibility contract (shadow phase)
 
@@ -186,7 +205,9 @@ rendering.
       the same thread (newest-first order, key parity, tombstone rows)
 - [ ] `members`, `find` — compare rows against the fork
 - [ ] `media`/`file` download on a real message (byte-compare)
-- [ ] CDP port 9341 free + Chrome headless launch/kill cycle
+- [ ] CDP port 9341 free + Chrome headless launch/kill cycle,
+      including the stale page-less holder recovery (own corpse →
+      replaced; foreign holder → named, never killed)
 - [ ] only after the read-only diffs are green: the send lanes, on the
       operator-designated test thread, one command at a time
 - [ ] `recordings`/`transcript` against a real recording (the

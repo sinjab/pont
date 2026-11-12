@@ -31,9 +31,14 @@ global flags:
 commands:
   login [--headed]              harvest tokens via a real Chrome (CDP)
   logout                        remove tokens + browser profile (DESTRUCTIVE)
-  chats [-n N] [--json]         list recent conversations
-  messages <chat> [-n N] [--json]
-                                read a thread (--json is NEWEST-first)
+  chats [-n N] [--tz zone] [--json]
+                                list recent conversations (--tz renders
+                                table times in an IANA zone, e.g.
+                                Asia/Dubai; default UTC)
+  messages <chat> [-n N] [--since epoch-ms] [--tz zone] [--json]
+                                read a thread (--json is NEWEST-first;
+                                --since keeps originalarrivaltime >=
+                                epoch-ms, boundary inclusive)
   send <chat> [msg] [--html H|--html-file F] [--dry-run]
   dm <user> <msg> [--dry-run]   open/use a 1:1 and send
   members <chat>                list thread members
@@ -293,7 +298,14 @@ func (a *App) cmdLogout(args []string) error {
 // chats / messages
 
 func (a *App) cmdChats(ctx context.Context, args []string) error {
-	p, err := parseArgs(args, []string{"n", "limit"}, []string{"json"})
+	p, err := parseArgs(args, []string{"n", "limit", "tz"}, []string{"json"})
+	if err != nil {
+		return err
+	}
+	// --tz <IANA-name>: render the TABLE Time column in a zone. The
+	// last_chats.json index and --json stay canonical UTC. Validated
+	// BEFORE any auth/network so a bad zone never costs a round trip.
+	loc, err := resolveTZ(p.value("tz"))
 	if err != nil {
 		return err
 	}
@@ -314,12 +326,31 @@ func (a *App) cmdChats(ctx context.Context, args []string) error {
 		// across pages, limit applied after merge.
 		return a.printRawArray(result.RawItems)
 	}
-	rows := make([][]string, 0, len(formatted))
-	for _, c := range formatted {
+	tableRows := formatted
+	if loc != nil {
+		// Zone render for the table only — the saved index above is UTC.
+		tableRows = format.FormatChatListIn(conversationPtrs(result.Conversations), loc)
+	}
+	rows := make([][]string, 0, len(tableRows))
+	for _, c := range tableRows {
 		rows = append(rows, []string{c.ShortID, c.Name, c.Type, c.Preview, c.Time})
 	}
 	a.renderTable([]string{"ID", "Name", "Type", "Last Message", "Time"}, rows)
 	return nil
+}
+
+// resolveTZ resolves --tz ("" = absent = the default UTC render; nil
+// location = UTC). An unknown IANA name is a USAGE error (exit 2).
+func resolveTZ(name string) (*time.Location, error) {
+	if name == "" {
+		return nil, nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, &usageError{fmt.Errorf(
+			"invalid --tz %q: unknown IANA time zone (e.g. --tz Asia/Dubai)", name)}
+	}
+	return loc, nil
 }
 
 func conversationPtrs(cs []api.Conversation) []*api.Conversation {
@@ -331,12 +362,25 @@ func conversationPtrs(cs []api.Conversation) []*api.Conversation {
 }
 
 func (a *App) cmdMessages(ctx context.Context, args []string) error {
-	p, err := parseArgs(args, []string{"n", "limit"}, []string{"json"})
+	p, err := parseArgs(args, []string{"n", "limit", "since", "tz"}, []string{"json"})
 	if err != nil {
 		return err
 	}
 	if len(p.pos) != 1 {
-		return fmt.Errorf("usage: messages <chat> [-n N] [--json]")
+		return fmt.Errorf("usage: messages <chat> [-n N] [--since epoch-ms] [--tz zone] [--json]")
+	}
+	// --since <epoch-ms>: drop messages whose originalarrivaltime is
+	// BEFORE the epoch (boundary inclusive) — the first-ingest history
+	// flood guard. Applies to BOTH the table and --json emission.
+	sinceMs, hasSince, err := parseSinceFlag(p.value("since"))
+	if err != nil {
+		return err
+	}
+	// --tz <IANA-name>: render the TABLE Time column in a zone; --json
+	// keeps the raw UTC field. Validated before auth/network.
+	loc, err := resolveTZ(p.value("tz"))
+	if err != nil {
+		return err
 	}
 	convID, err := a.resolveChat(p.pos[0])
 	if err != nil {
@@ -350,6 +394,26 @@ func (a *App) cmdMessages(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if hasSince {
+		// RawItems[i] parallels Messages[i] (the paged merge appends
+		// both in lockstep) — one index filter serves both paths.
+		var keptMsgs []api.Message
+		var keptRaw []json.RawMessage
+		for i := range result.Messages {
+			if !format.SinceMillis(&result.Messages[i], sinceMs) {
+				continue
+			}
+			keptMsgs = append(keptMsgs, result.Messages[i])
+			if i < len(result.RawItems) {
+				keptRaw = append(keptRaw, result.RawItems[i])
+			}
+		}
+		if keptRaw == nil {
+			keptRaw = []json.RawMessage{} // never "null" in --json output
+		}
+		result.Messages = keptMsgs
+		result.RawItems = keptRaw
+	}
 	if p.boolean("json") {
 		// Raw TOP-LEVEL ARRAY: NEWEST-first, ids/content/properties
 		// intact — the shadow-phase id-diffing contract.
@@ -357,7 +421,7 @@ func (a *App) cmdMessages(ctx context.Context, args []string) error {
 	}
 	var rows []*format.FormattedMessage
 	for i := range result.Messages {
-		if row := format.FormatMessage(&result.Messages[i]); row != nil {
+		if row := format.FormatMessageIn(&result.Messages[i], loc); row != nil {
 			rows = append(rows, row)
 		}
 	}
@@ -1257,6 +1321,21 @@ func (a *App) buildSendFilePlan(convID, path, fileName string, size int64, scope
 		"permissionScope": api.PermissionScopeFor(scope),
 		"body":            body,
 	}
+}
+
+// parseSinceFlag validates --since: absent = no filter; present =
+// epoch MILLISECONDS (int64). Anything else is a loud error naming the
+// flag — never a silently-ignored value.
+func parseSinceFlag(v string) (ms int64, ok bool, err error) {
+	if v == "" {
+		return 0, false, nil
+	}
+	n, perr := strconv.ParseInt(v, 10, 64)
+	if perr != nil {
+		return 0, false, fmt.Errorf(
+			"invalid --since %q: epoch milliseconds expected (e.g. --since 1794295142543)", v)
+	}
+	return n, true, nil
 }
 
 func mustJSON(v interface{}) json.RawMessage {

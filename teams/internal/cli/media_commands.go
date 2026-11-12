@@ -87,9 +87,12 @@ func (a *App) fetchFluidContent(ctx context.Context, componentURL string) (strin
 		defer cdp.KillChrome(a.Port)
 	}
 
-	conn, err := cdp.Attach(ctx, a.Port)
+	conn, relaunched, err := cdp.AttachWithRecovery(ctx, a.Port, a.State.BrowserProfilePath(), true)
 	if err != nil {
 		return "", err
+	}
+	if relaunched && !launched {
+		defer cdp.KillChrome(a.Port)
 	}
 	defer conn.Close()
 

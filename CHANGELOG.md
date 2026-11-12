@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **teamsctl: `messages --since <epoch-ms>`** — first-ingest history
+  flood guard. Only messages whose `originalarrivaltime` >= the epoch
+  are emitted (boundary INCLUSIVE; both the table and `--json`; absent/
+  unparseable times kept). Receipts: 39 no-fact dispositions in one
+  close (Nov 9 2026) and 40 historical ids registered NEW on a first
+  pull of an old DM (Nov 12 2026, twice) — pass the ledger cursor.
+- **teamsctl: `--tz <IANA-name>` on `chats` + `messages`** — table
+  Time columns render in a zone (e.g. `--tz Asia/Dubai`, replacing
+  hand-converted +4). Default output stays UTC byte-identical;
+  `--json` keeps the raw UTC field and the `last_chats.json` index
+  stays canonical UTC; invalid zone names are usage errors (exit 2 —
+  a new usage-vs-runtime exit-code split).
 - **`phones` message field (read-time, no migration).** Contact-card
   rows surface their dialable numbers in every output format:
   `ParseVCardPhones` parses the stored vcard's TEL entries at scan
@@ -41,6 +53,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **teamsctl: ic3 refresh survives a stale page-less Chrome holding
+  the CDP port.** Live receipt Nov 12 2026 16:33 GST: the prior day's
+  refresh Chrome sat 24h with NO page target while holding port 9341
+  — every command failed "cdp attach: no page target" and recovery
+  meant killing the PID by hand (~24h recurrence). Refresh-time attach
+  now detects the corpse signature fast (endpoint answers, no page
+  target), inspects the port holder, and when its cmdline carries
+  BOTH our exact `--remote-debugging-port` and
+  `--user-data-dir=<profile>` argv tokens (our own stale instance)
+  terminates it, relaunches a fresh headless Chrome on the profile,
+  and retries the attach. A foreign or unidentifiable holder is never
+  killed — the error names its PID and full cmdline. Wired into every
+  CDP lane (harvest/refresh, SharePoint intercept, OneDrive scan,
+  fluid).
 - **teamsctl: `--json` prints the top-level array** (the fixture
   contract) instead of the API envelope object; items are byte-
   preserved raw, merged across all fetched pages (id-deduped, cursor

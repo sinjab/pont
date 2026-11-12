@@ -59,16 +59,53 @@ func StripHTML(text string) string {
 // FormatTimestamp renders "2006-01-02 15:04" in UTC; falls back to the
 // first 16 chars when the value is unparseable (fork formatTimestamp).
 func FormatTimestamp(ts string) string {
+	return FormatTimestampIn(ts, nil)
+}
+
+// FormatTimestampIn renders "2006-01-02 15:04" in loc (nil = UTC, the
+// default render — byte-identical to FormatTimestamp); falls back to
+// the first 16 chars when the value is unparseable. The --tz flag
+// converts the RENDER only: stored/emitted instants stay UTC.
+func FormatTimestampIn(ts string, loc *time.Location) string {
 	if ts == "" {
 		return ""
 	}
 	if t, err := time.Parse(time.RFC3339, ts); err == nil {
-		return t.UTC().Format("2006-01-02 15:04")
+		if loc == nil {
+			loc = time.UTC
+		}
+		return t.In(loc).Format("2006-01-02 15:04")
 	}
 	if len(ts) >= 16 {
 		return ts[:16]
 	}
 	return ts
+}
+
+// ArrivalMillis parses an originalarrivaltime (RFC3339, any fractional
+// width, offset or Z) into epoch MILLISECONDS.
+func ArrivalMillis(ts string) (int64, bool) {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return 0, false
+	}
+	return t.UnixMilli(), true
+}
+
+// SinceMillis reports whether the message's originalarrivaltime is at
+// or after sinceMs — boundary INCLUSIVE (a message exactly at the
+// epoch is kept). Messages with an absent/unparseable time are KEPT:
+// the filter exists to drop provably-old history on a first ingest,
+// not to hide unreadable real arrivals.
+func SinceMillis(m *api.Message, sinceMs int64) bool {
+	if m == nil {
+		return true
+	}
+	ms, ok := ArrivalMillis(m.Originalarrivaltime)
+	if !ok {
+		return true
+	}
+	return ms >= sinceMs
 }
 
 // MakeShortId strips the prefix before the first ":" (e.g. "19:" or
@@ -205,6 +242,13 @@ func AssignShortIDs(entries []*FormattedChat, minLen int) {
 // feeds (they stay in --json output — raw includes system
 // conversations the table hides).
 func FormatChatList(conversations []*api.Conversation) []*FormattedChat {
+	return FormatChatListIn(conversations, nil)
+}
+
+// FormatChatListIn is FormatChatList with a render zone for the Time
+// column (nil = UTC, the default law). The last_chats.json mirror
+// stays UTC — callers saving the index use the default variant.
+func FormatChatListIn(conversations []*api.Conversation, loc *time.Location) []*FormattedChat {
 	var out []*FormattedChat
 	for _, conv := range conversations {
 		if conv == nil || strings.HasPrefix(conv.ID, "48:") {
@@ -215,7 +259,7 @@ func FormatChatList(conversations []*api.Conversation) []*FormattedChat {
 		if conv.LastMessage != nil {
 			lastBody = StripHTML(conv.LastMessage.Content)
 			lastSender = conv.LastMessage.Imdisplayname
-			lastTime = FormatTimestamp(conv.LastMessage.Originalarrivaltime)
+			lastTime = FormatTimestampIn(conv.LastMessage.Originalarrivaltime, loc)
 		}
 		if lastSender != "" && lastBody != "" {
 			preview = lastSender + ": " + truncateStr(lastBody, 60)
@@ -414,11 +458,17 @@ func displayableMessageType(t string) bool {
 // messages keep their BLANK sender (the API leaves imdisplayname empty
 // for the authenticated user — body + position confirm delivery).
 func FormatMessage(m *api.Message) *FormattedMessage {
+	return FormatMessageIn(m, nil)
+}
+
+// FormatMessageIn is FormatMessage with a render zone for the Time
+// column (nil = UTC, the default law).
+func FormatMessageIn(m *api.Message, loc *time.Location) *FormattedMessage {
 	if m == nil || !displayableMessageType(m.Messagetype) {
 		return nil
 	}
 	row := &FormattedMessage{
-		Time:   FormatTimestamp(m.Originalarrivaltime),
+		Time:   FormatTimestampIn(m.Originalarrivaltime, loc),
 		Sender: m.Imdisplayname, // verbatim — "" for own messages
 		ID:     m.ID,
 	}

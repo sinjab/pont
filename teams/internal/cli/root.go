@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,15 @@ import (
 	"github.com/sinjab/pont/teams/internal/config"
 	"github.com/sinjab/pont/teams/internal/resolver"
 )
+
+// usageError marks a command-line USAGE mistake (bad flag value, bad
+// zone name) — Main exits 2 for it, distinct from runtime failures'
+// exit 1, so callers can distinguish "fix the invocation" from
+// "retry later".
+type usageError struct{ err error }
+
+func (e *usageError) Error() string { return e.err.Error() }
+func (e *usageError) Unwrap() error { return e.err }
 
 // App carries resolved globals for the command implementations.
 type App struct {
@@ -58,6 +68,10 @@ func Main(args []string) int {
 	err := dispatch(ctx, app, cmd, cmdArgs)
 	if err != nil {
 		fmt.Fprintln(app.Err, err.Error())
+		var ue *usageError
+		if errors.As(err, &ue) {
+			return 2
+		}
 		return 1
 	}
 	return 0
