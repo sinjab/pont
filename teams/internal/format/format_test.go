@@ -17,8 +17,9 @@ func msg(mt, content string) *api.Message {
 	return &api.Message{Messagetype: mt, Content: content, ID: "1000"}
 }
 
-// UTC LAW: table timestamps render UTC — the API's originalarrivaltime
-// is already UTC; nothing converts (callers add +4 for Dubai).
+// UTC LAW: table timestamps render UTC by default — the API's
+// originalarrivaltime is already UTC; --tz converts the TABLE render
+// only (raw JSON and indexes stay UTC).
 func TestFormatTimestampUTC(t *testing.T) {
 	if got := FormatTimestamp("2026-11-10T07:53:53.9540000Z"); got != "2026-11-10 07:53" {
 		t.Errorf("UTC render = %q, want 2026-11-10 07:53", got)

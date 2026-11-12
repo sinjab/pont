@@ -4,9 +4,12 @@ package cdp
 
 import (
 	"encoding/json"
-	"regexp"
+	"os/exec"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 // A CDP NOTIFICATION puts its payload under "params" — the r1 code
@@ -53,25 +56,39 @@ func TestRPCRespEventPayloadInParams(t *testing.T) {
 	}
 }
 
-// KillChrome's pgrep pattern must anchor the port exactly (9341 must
-// never match 93410–93419).
-func TestKillChromePortPattern(t *testing.T) {
-	if !matchExact(9341, "--remote-debugging-port=9341 --user-data-dir=/x") {
-		t.Error("pattern must match its own port")
+// (reap, review finding agy) The direct-launch lane must never leave a
+// zombie: a started child that is never Wait()ed stays in the process
+// table (stat Z) after it exits. startReaped retires it in the
+// background — RED-FIRST against a bare cmd.Start(), where the pid
+// stays zombied until the parent exits.
+func TestStartReapedReapsChild(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skipf("zombie-state check is darwin-specific: %s", runtime.GOOS)
 	}
-	if !matchExact(9341, "--remote-debugging-port=9341") {
-		t.Error("pattern must match at end of string")
+	cmd := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := startReaped(cmd); err != nil {
+		t.Fatal(err)
 	}
-	if matchExact(9341, "--remote-debugging-port=93410") {
-		t.Error("pattern must NOT match a longer port")
+	pid := cmd.Process.Pid
+	deadline := time.Now().Add(5 * time.Second)
+	// Phase 1: wait for the child to EXIT (briefly R/S, then Z or —
+	// if the reap is instant — already gone).
+	for time.Now().Before(deadline) {
+		out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "stat=").Output()
+		if err != nil {
+			return // pid already left the table — reaped
+		}
+		if strings.Contains(string(out), "Z") {
+			break // exited; now the reaper must retire it
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if matchExact(9341, "--remote-debugging-port=19341") {
-		t.Error("pattern must not match inside a longer number")
+	// Phase 2: the zombie must be reaped promptly, not linger.
+	for time.Now().Before(deadline) {
+		if _, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "stat=").Output(); err != nil {
+			return // gone from the table — reaped
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-}
-
-func matchExact(port int, cmdline string) bool {
-	pattern := `--remote-debugging-port=` + strconv.Itoa(port) + `( |$)`
-	re := regexp.MustCompile(pattern)
-	return re.MatchString(cmdline)
+	t.Fatalf("child pid %d stayed a zombie (never reaped) — startReaped must Wait() its child", pid)
 }

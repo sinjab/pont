@@ -7,14 +7,13 @@
 package cdp
 
 import (
-	"os"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -93,9 +92,11 @@ func debugPortAlive(ctx context.Context, port int) bool {
 
 // LaunchChrome starts a NEW real Google Chrome with remote debugging.
 // headless adds --headless=new (the silent harvest/download lane);
-// interactive login omits it so the operator can sign in. `open -na`
-// exits as soon as LaunchServices accepts — Run() reaps the launcher
-// child instead of leaving a zombie.
+// interactive login omits it so the operator can sign in. The direct
+// binary lane starts the browser MAIN process and reaps it in the
+// background when it exits (a started-but-never-Waited child stays a
+// zombie); the `open -na` fallback lane exits as soon as LaunchServices
+// accepts and Run() reaps the launcher child the same way.
 func LaunchChrome(port int, profileDir string, headless bool) error {
 	// Direct binary launch, NOT `open -na "Google Chrome" --args …`:
 	// on macOS, `open --args` flags only apply on a COLD app launch —
@@ -128,8 +129,18 @@ func LaunchChrome(port int, profileDir string, headless bool) error {
 		args = append(args, "--headless=new")
 	}
 	args = append(args, "about:blank")
-	cmd := exec.Command(bin, args...)
-	return cmd.Start()
+	return startReaped(exec.Command(bin, args...))
+}
+
+// startReaped starts cmd and reaps it in the background when it exits
+// — a started process that is never Wait()ed stays a zombie forever
+// (and KillChrome's kill retires the Chrome main through here too).
+func startReaped(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // EnsureChrome attaches to a browser already listening on the port, or
@@ -146,21 +157,25 @@ func EnsureChrome(ctx context.Context, port int, profileDir string, headless boo
 	return true, nil
 }
 
-// KillChrome terminates every Chrome started with EXACTLY this debug
-// port (the regex anchors the port so 9341 never matches 93410–93419).
-// Only call this when EnsureChrome reported launched=true.
-func KillChrome(port int) {
-	pattern := fmt.Sprintf(`--remote-debugging-port=%d( |$)`, port)
-	out, err := exec.Command("pgrep", "-f", pattern).Output()
+// KillChrome terminates ONLY the Chrome instances this tool provably
+// launched for this port + profile. Port holders are enumerated
+// (lsof LISTEN holders — Chrome renderer children never listen, so
+// only browser MAIN processes surface) and each is killed only when
+// its full cmdline matches the exact teamsctl launch shape
+// (OwnLaunchShape: same debug port AND same profile directory). A
+// foreign process on the port — or an unprovable profile path —
+// kills NOTHING. Only call this when EnsureChrome reported
+// launched=true.
+func KillChrome(port int, profileDir string) {
+	class, err := ClassifyPortHolders(port, profileDir, listPortHolders(port))
 	if err != nil {
-		return // no matches — nothing to kill
+		// Unprovable (e.g. whitespace in the profile path): refuse to
+		// kill rather than guess. The attach/recovery lane surfaces
+		// the same error loudly on its paths.
+		return
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || !regexp.MustCompile(`^[0-9]+$`).MatchString(line) {
-			continue
-		}
-		_ = exec.Command("kill", line).Run()
+	for _, own := range class.Own {
+		_ = terminateHolder(own.PID)
 	}
 }
 

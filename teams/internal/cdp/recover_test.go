@@ -40,7 +40,9 @@ func chromeCmdline(port int, profile string, headless bool) string {
 }
 
 // (predicate) The cmdline-match law: BOTH the exact port flag and the
-// exact profile flag must appear as whole argv tokens.
+// exact profile flag must appear as whole argv ARGUMENTS, and a
+// profile match only counts when the argument provably ENDS at the
+// match (next span a flag or end-of-cmdline).
 func TestOwnLaunchShapeMatches(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -51,18 +53,69 @@ func TestOwnLaunchShapeMatches(t *testing.T) {
 	}{
 		{"headless refresh shape", chromeCmdline(9341, testProfile, true), 9341, testProfile, true},
 		{"headed login shape", chromeCmdline(9341, testProfile, false), 9341, testProfile, true},
+		{"profile flag last (end of cmdline proves the argument)", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=9341 --user-data-dir=" + testProfile, 9341, testProfile, true},
 		{"longer port must not match", chromeCmdline(93410, testProfile, true), 9341, testProfile, false},
+		{"longer profile must not match (path extends past the flag)", chromeCmdline(9341, testProfile+"-other", true), 9341, testProfile, false},
 		{"different port", chromeCmdline(9342, testProfile, true), 9341, testProfile, false},
 		{"different profile", chromeCmdline(9341, "/Users/op/other-profile", true), 9341, testProfile, false},
 		{"foreign server on the port", "/usr/local/bin/node server.js --port 9341", 9341, testProfile, false},
 		{"port flag only (no profile)", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=9341 --headless=new", 9341, testProfile, false},
 		{"profile flag only (no port)", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=" + testProfile, 9341, testProfile, false},
 		{"empty cmdline", "", 9341, testProfile, false},
+		// PREFIX AMBIGUITY (review 3-lane, codex variant): a FOREIGN
+		// process whose profile is "/tmp/team other" (one space-bearing
+		// argv) renders as "--user-data-dir=/tmp/team" + "other" in ps
+		// output — token-presence matching classifies it OWN and kills
+		// it. It must classify foreign: the span after the match is
+		// "other" (not a flag), so the argument may continue.
+		{"foreign space-bearing profile spans two tokens", chromeCmdline(9341, "/tmp/team other", true), 9341, "/tmp/team", false},
+		// A Chrome CHILD (renderer/gpu/utility) inherits the browser
+		// argv — never the main process we launched.
+		{"renderer child echoing the argv", chromeCmdline(9341, testProfile, true) + " --type=renderer", 9341, testProfile, false},
+		{"gpu child echoing the argv", chromeCmdline(9341, testProfile, true) + " --type=gpu-process", 9341, testProfile, false},
 	}
 	for _, tc := range cases {
-		if got := OwnLaunchShape(tc.cmdline, tc.port, tc.profile); got != tc.want {
+		got, err := OwnLaunchShape(tc.cmdline, tc.port, tc.profile)
+		if err != nil {
+			t.Errorf("%s: unexpected refusal: %v", tc.name, err)
+			continue
+		}
+		if got != tc.want {
 			t.Errorf("%s: OwnLaunchShape = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// (predicate refusal) A requested profile containing whitespace can
+// never be proven from ps output (no argv boundaries): REFUSE with a
+// pointed error — not a silent foreign (misleading) or own (unsafe)
+// verdict. RED-FIRST: the r1 tokenizer returned a bare false here,
+// silently misclassifying our own launch.
+func TestOwnLaunchShapeRefusesSpaceProfile(t *testing.T) {
+	for _, profile := range []string{
+		"/Users/op/my profile",
+		"/Users/op/my\tprofile",
+	} {
+		own, err := OwnLaunchShape(chromeCmdline(9341, profile, true), 9341, profile)
+		if err == nil {
+			t.Fatalf("profile %q: a whitespace-bearing profile must refuse with an error", profile)
+		}
+		if own {
+			t.Errorf("profile %q: refused verdict must not be own", profile)
+		}
+		for _, want := range []string{"whitespace", "rename", "refuse"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("profile %q: pointed error must say %q: %v", profile, want, err)
+			}
+		}
+	}
+	// The refusal propagates through classification: nothing is Own,
+	// nothing is Foreign, the caller gets the error.
+	_, err := ClassifyPortHolders(9341, "/Users/op/my profile", []PortHolder{
+		{PID: 4242, Cmdline: chromeCmdline(9341, "/Users/op/my profile", true)},
+	})
+	if err == nil {
+		t.Fatal("ClassifyPortHolders must propagate the whitespace-profile refusal")
 	}
 }
 
@@ -72,28 +125,43 @@ func TestClassifyPortHolders(t *testing.T) {
 	foreign := PortHolder{PID: 9999, Cmdline: "/usr/local/bin/node dev-server.js"}
 
 	// (a) our stale instance classifies Own.
-	c := ClassifyPortHolders(9341, testProfile, []PortHolder{own})
+	c, err := ClassifyPortHolders(9341, testProfile, []PortHolder{own})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(c.Own) != 1 || len(c.Foreign) != 0 || c.Own[0].PID != 4242 {
 		t.Errorf("own holder: %+v", c)
 	}
 	// (b) a foreign process classifies Foreign (never killed).
-	c = ClassifyPortHolders(9341, testProfile, []PortHolder{foreign})
+	c, err = ClassifyPortHolders(9341, testProfile, []PortHolder{foreign})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(c.Foreign) != 1 || len(c.Own) != 0 || c.Foreign[0].PID != 9999 {
 		t.Errorf("foreign holder: %+v", c)
 	}
 	// Mixed: sorted, both preserved — the policy in RecoverPort refuses.
-	c = ClassifyPortHolders(9341, testProfile, []PortHolder{own, foreign})
+	c, err = ClassifyPortHolders(9341, testProfile, []PortHolder{own, foreign})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(c.Own) != 1 || len(c.Foreign) != 1 {
 		t.Errorf("mixed holders: %+v", c)
 	}
 	// Unidentifiable cmdline (ps failed) is FOREIGN — never kill what
 	// cannot be proven ours.
-	c = ClassifyPortHolders(9341, testProfile, []PortHolder{{PID: 777, Cmdline: ""}})
+	c, err = ClassifyPortHolders(9341, testProfile, []PortHolder{{PID: 777, Cmdline: ""}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(c.Foreign) != 1 {
 		t.Errorf("empty cmdline must classify foreign: %+v", c)
 	}
 	// (c) no holders at all.
-	c = ClassifyPortHolders(9341, testProfile, nil)
+	c, err = ClassifyPortHolders(9341, testProfile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(c.Own) != 0 || len(c.Foreign) != 0 {
 		t.Errorf("no holders: %+v", c)
 	}
@@ -223,6 +291,75 @@ func TestRecoverPortTimeoutWhenPortHeld(t *testing.T) {
 	}
 }
 
+// (KillChrome own-only law, review top finding 3/3) The cleanup path
+// kills ONLY proven-own holders: a foreign process on the port is
+// never killed; an own holder is. RED-FIRST: the r1 KillChrome
+// pgrep-killed EVERY pid matching the port pattern — no profile
+// check, renderer children included.
+func TestKillChromeKillsOnlyOwnHolders(t *testing.T) {
+	h := withRecoverHarness(t, []PortHolder{
+		{PID: 9999, Cmdline: "/usr/local/bin/node dev-server.js --listen 9341"},
+		{PID: 4242, Cmdline: chromeCmdline(9341, testProfile, true)},
+	})
+	KillChrome(9341, testProfile)
+	if len(h.killed) != 1 || h.killed[0] != 4242 {
+		t.Errorf("only the own holder may die, killed=%v (want [4242])", h.killed)
+	}
+	foreignSurvived := false
+	for _, kept := range h.holders {
+		if kept.PID == 9999 {
+			foreignSurvived = true
+		}
+	}
+	if !foreignSurvived {
+		t.Error("the foreign holder (pid 9999) must survive KillChrome")
+	}
+}
+
+// No holders (nothing listening on the port): KillChrome is a no-op.
+func TestKillChromeNoHoldersIsNoop(t *testing.T) {
+	h := withRecoverHarness(t, nil)
+	KillChrome(9341, testProfile)
+	if len(h.killed) != 0 {
+		t.Errorf("nothing to kill, killed=%v", h.killed)
+	}
+}
+
+// An unprovable profile (whitespace) refuses: KillChrome kills
+// NOTHING — including a holder that is really ours — rather than
+// guess.
+func TestKillChromeRefusesSpaceProfile(t *testing.T) {
+	profile := "/Users/op/my profile"
+	h := withRecoverHarness(t, []PortHolder{
+		{PID: 4242, Cmdline: chromeCmdline(9341, profile, true)},
+	})
+	KillChrome(9341, profile)
+	if len(h.killed) != 0 {
+		t.Errorf("unprovable profile must kill nothing, killed=%v", h.killed)
+	}
+}
+
+// RecoverPort surfaces the whitespace-profile refusal as a pointed
+// error instead of a misleading "foreign process" verdict.
+func TestRecoverPortRefusesSpaceProfile(t *testing.T) {
+	profile := "/Users/op/my profile"
+	h := withRecoverHarness(t, []PortHolder{
+		{PID: 4242, Cmdline: chromeCmdline(9341, profile, true)},
+	})
+	err := RecoverPort(context.Background(), 9341, profile, true)
+	if err == nil {
+		t.Fatal("whitespace profile must refuse recovery")
+	}
+	for _, want := range []string{"whitespace", "rename"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal must say %q: %v", want, err)
+		}
+	}
+	if len(h.killed) != 0 {
+		t.Errorf("refusal must kill nothing, killed=%v", h.killed)
+	}
+}
+
 // (page-target check) The receipt scenario itself: the debug endpoint
 // ANSWERS but /json/list carries no page target.
 func TestPagelessHolderSignature(t *testing.T) {
@@ -302,6 +439,30 @@ func TestAttachWithRecovery(t *testing.T) {
 		}
 	})
 
+	t.Run("transient boot window is rechecked, not recovered (review P3)", func(t *testing.T) {
+		restore := swapAttachSeams(t)
+		restore.pageless = true
+		probes := 0
+		pagelessHolder = func(ctx context.Context, port int) bool {
+			probes++
+			return probes == 1 // /json/version answers before the first page target registers; healthy on recheck
+		}
+		attachFn = func(ctx context.Context, port int) (*Conn, error) {
+			return &Conn{}, nil
+		}
+		recoverPort = func(ctx context.Context, port int, profileDir string, headless bool) error {
+			t.Fatal("a transient boot window must NOT trigger recovery (it would kill our own booting Chrome)")
+			return nil
+		}
+		conn, relaunched, err := AttachWithRecovery(context.Background(), 9341, testProfile, true)
+		if err != nil || conn == nil || relaunched {
+			t.Fatalf("transient window: conn=%v relaunched=%v err=%v", conn, relaunched, err)
+		}
+		if probes != 2 {
+			t.Errorf("the signature must be probed twice (recheck), probes=%d", probes)
+		}
+	})
+
 	t.Run("healthy attach skips recovery entirely", func(t *testing.T) {
 		restore := swapAttachSeams(t)
 		restore.pageless = false
@@ -349,7 +510,7 @@ func TestAttachWithRecovery(t *testing.T) {
 			return nil // relaunched fine
 		}
 		killed := false
-		killChromeFn = func(port int) { killed = true }
+		killChromeFn = func(port int, profileDir string) { killed = true }
 		_, _, err := AttachWithRecovery(context.Background(), 9341, testProfile, true)
 		if err == nil {
 			t.Fatal("a failed retry must error")
@@ -368,11 +529,13 @@ type attachSeams struct {
 func swapAttachSeams(t *testing.T) *attachSeams {
 	t.Helper()
 	s := &attachSeams{}
-	oldPageless, oldAttach, oldRecover, oldKill := pagelessHolder, attachFn, recoverPort, killChromeFn
+	oldPageless, oldAttach, oldRecover, oldKill, oldDelay := pagelessHolder, attachFn, recoverPort, killChromeFn, pagelessRecheckDelay
 	pagelessHolder = func(ctx context.Context, port int) bool { return s.pageless }
-	killChromeFn = func(port int) {}
+	killChromeFn = func(port int, profileDir string) {}
+	pagelessRecheckDelay = time.Millisecond // keep the recheck fast in tests
 	t.Cleanup(func() {
 		pagelessHolder, attachFn, recoverPort, killChromeFn = oldPageless, oldAttach, oldRecover, oldKill
+		pagelessRecheckDelay = oldDelay
 	})
 	return s
 }

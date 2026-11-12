@@ -62,14 +62,14 @@ func ScanProfileForOneDrive(ctx context.Context, state *config.State, port int, 
 		return "", ""
 	}
 	if launched {
-		defer cdp.KillChrome(port)
+		defer cdp.KillChrome(port, state.BrowserProfilePath())
 	}
 	conn, relaunched, err := cdp.AttachWithRecovery(ctx, port, state.BrowserProfilePath(), !headed)
 	if err != nil {
 		return "", ""
 	}
 	if relaunched && !launched {
-		defer cdp.KillChrome(port)
+		defer cdp.KillChrome(port, state.BrowserProfilePath())
 	}
 	defer conn.Close()
 	if err := conn.Navigate(ctx, config.TeamsURL); err != nil {

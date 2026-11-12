@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // PortHolder is one process listening on the debug port.
@@ -43,29 +44,63 @@ type PortHolder struct {
 }
 
 // OwnLaunchShape reports whether a cmdline is exactly the shape
-// teamsctl launches its harvest Chrome with for this port + profile:
-// BOTH "--remote-debugging-port=<port>" and "--user-data-dir=<profile>"
-// must appear as whole argv tokens (token equality anchors the port —
-// 9341 can never match 93410). Headed and headless variants both
-// match. A differently-spelled profile path (symlinks, trailing
-// slashes) does NOT match and classifies foreign — the safe direction:
-// we only ever terminate what is provably ours.
-func OwnLaunchShape(cmdline string, port int, profileDir string) bool {
+// teamsctl launches its harvest Chrome MAIN process with for this
+// port + profile: BOTH "--remote-debugging-port=<port>" and
+// "--user-data-dir=<profile>" must appear as whole argv ARGUMENTS
+// (argument equality anchors the port — 9341 can never match 93410).
+// Headed and headless variants both match. A Chrome child process
+// (--type=renderer & friends, which inherit the browser argv) never
+// matches. A differently-spelled profile path (symlinks, trailing
+// slashes) does NOT match and classifies foreign — the safe
+// direction: we only ever terminate what is provably ours.
+//
+// ps output carries NO argv boundaries (arguments are joined with
+// spaces), so two ambiguities are handled explicitly:
+//
+//   - a requested profile containing whitespace can never be PROVEN
+//     from a cmdline — refuse with a pointed error instead of
+//     guessing (the caller must not kill anything);
+//   - a "--user-data-dir=X" match only counts when the argument
+//     provably ENDS at X: the next whitespace span must be a new
+//     argument (a flag) or end-of-cmdline. Otherwise the real
+//     argument may continue — "--user-data-dir=/tmp/team" + "other"
+//     spans render identically to a foreign profile "/tmp/team
+//     other", which token-presence matching would miskill.
+func OwnLaunchShape(cmdline string, port int, profileDir string) (bool, error) {
 	if cmdline == "" || profileDir == "" {
-		return false
+		return false, nil
+	}
+	clean := filepath.Clean(profileDir)
+	if i := strings.IndexFunc(clean, unicode.IsSpace); i >= 0 {
+		return false, fmt.Errorf(
+			"profile path %q contains whitespace: a space-bearing --user-data-dir argument cannot be proven from ps output (no argv boundaries) — rename the profile directory; ownership checks refuse to guess",
+			profileDir)
 	}
 	wantPort := "--remote-debugging-port=" + strconv.Itoa(port)
-	wantProfile := "--user-data-dir=" + filepath.Clean(profileDir)
+	wantProfile := "--user-data-dir=" + clean
+	toks := strings.Fields(cmdline)
 	hasPort, hasProfile := false, false
-	for _, tok := range strings.Fields(cmdline) {
+	for i, tok := range toks {
+		if strings.HasPrefix(tok, "--type=") {
+			// Chrome child (renderer/gpu/utility) echoing the browser
+			// argv — not the main process teamsctl launched.
+			return false, nil
+		}
 		switch tok {
 		case wantPort:
+			// Integer flags cannot continue across whitespace — span
+			// equality IS argument equality for the port.
 			hasPort = true
 		case wantProfile:
-			hasProfile = true
+			// Paths CAN continue across spans (space-bearing argv):
+			// only a following flag (or nothing) proves the argument
+			// ended exactly at the match.
+			if i+1 == len(toks) || strings.HasPrefix(toks[i+1], "-") {
+				hasProfile = true
+			}
 		}
 	}
-	return hasPort && hasProfile
+	return hasPort && hasProfile, nil
 }
 
 // PortHoldersClass sorts the holders into ours (safe to terminate) and
@@ -77,18 +112,23 @@ type PortHoldersClass struct {
 
 // ClassifyPortHolders sorts holders by the launch-shape predicate. An
 // unidentifiable cmdline (ps failed) sorts foreign — never kill what
-// cannot be proven ours. The refuse-on-any-foreign POLICY lives in
-// RecoverPort.
-func ClassifyPortHolders(port int, profileDir string, holders []PortHolder) PortHoldersClass {
+// cannot be proven ours. An unprovable profile (whitespace in the
+// path) REFUSES with OwnLaunchShape's error. The
+// refuse-on-any-foreign POLICY lives in RecoverPort.
+func ClassifyPortHolders(port int, profileDir string, holders []PortHolder) (PortHoldersClass, error) {
 	var class PortHoldersClass
 	for _, h := range holders {
-		if OwnLaunchShape(h.Cmdline, port, profileDir) {
+		own, err := OwnLaunchShape(h.Cmdline, port, profileDir)
+		if err != nil {
+			return class, err
+		}
+		if own {
 			class.Own = append(class.Own, h)
 		} else {
 			class.Foreign = append(class.Foreign, h)
 		}
 	}
-	return class
+	return class, nil
 }
 
 // Process-touching seams (swapped in unit tests).
@@ -145,7 +185,10 @@ func defaultTerminateHolder(pid int) error {
 // A successful return always means a fresh Chrome was launched — the
 // caller retries the attach.
 func RecoverPort(ctx context.Context, port int, profileDir string, headless bool) error {
-	class := ClassifyPortHolders(port, profileDir, listPortHolders(port))
+	class, err := ClassifyPortHolders(port, profileDir, listPortHolders(port))
+	if err != nil {
+		return fmt.Errorf("port %d recovery: %w", port, err)
+	}
 	if len(class.Foreign) > 0 {
 		var parts []string
 		for _, f := range class.Foreign {
@@ -216,9 +259,27 @@ var (
 	pagelessHolder = PagelessHolder
 )
 
+// pagelessRecheckDelay is the beat AttachWithRecovery waits before
+// re-probing a page-less signature: a freshly launched Chrome can
+// answer /json/version before its first page target registers, and
+// recovering on that transient window would kill our own booting
+// instance (time cost, not correctness — recovery would relaunch).
+var pagelessRecheckDelay = 500 * time.Millisecond
+
 func AttachWithRecovery(ctx context.Context, port int, profileDir string, headless bool) (*Conn, bool, error) {
 	if pagelessHolder(ctx, port) {
-		return recoverAndAttach(ctx, port, profileDir, headless, nil)
+		// Transient-window guard (review P3): a still-booting Chrome
+		// can answer /json/version before its first page target
+		// exists. One re-probe after a beat — only a signature that
+		// PERSISTS is a stale corpse worth killing.
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-time.After(pagelessRecheckDelay):
+		}
+		if pagelessHolder(ctx, port) {
+			return recoverAndAttach(ctx, port, profileDir, headless, nil)
+		}
 	}
 	conn, err := attachFn(ctx, port)
 	if err == nil {
@@ -237,7 +298,7 @@ func recoverAndAttach(ctx context.Context, port int, profileDir string, headless
 	conn, err := attachFn(ctx, port)
 	if err != nil {
 		// The relaunch is ours; a failed retry must not leak it.
-		killChromeFn(port)
+		killChromeFn(port, profileDir)
 		if firstErr != nil {
 			return nil, false, fmt.Errorf("%w — retry after relaunch: %v", firstErr, err)
 		}

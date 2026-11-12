@@ -80,28 +80,33 @@ func TestMessagesTZDubaiTable(t *testing.T) {
 	}
 }
 
-// Default (no --tz) stays UTC — and is byte-identical across runs.
+// Default (no --tz): UTC table, pinned to a FIXED expected shape
+// (review test-quality note: the old second half re-ran the command
+// and compared the two outputs to each other — self-referential, it
+// could not catch both runs drifting together).
 func TestChatsTZDefaultUTCUnchanged(t *testing.T) {
 	app := chatsFixtureApp(t)
 	if err := dispatch(newCtx(), app, "chats", nil); err != nil {
 		t.Fatal(err)
 	}
-	first := outOf(app)
-	for _, want := range []string{"2026-11-10 07:52", "2026-11-09 21:49"} {
-		if !strings.Contains(first, want) {
-			t.Errorf("default UTC time %s missing:\n%s", want, first)
+	lines := strings.Split(strings.TrimRight(outOf(app), "\n"), "\n")
+	if len(lines) != 4 { // header, rule, one row per fixture chat
+		t.Fatalf("default table must be exactly 4 lines (header/rule/2 rows), got %d:\n%s", len(lines), outOf(app))
+	}
+	wantRows := []struct{ id, name, typ, time string }{
+		{"aaaa", "test group alpha", "Chat", "2026-11-10 07:52"},
+		{"ffff", "test group beta", "Chat", "2026-11-09 21:49"},
+	}
+	for i, w := range wantRows {
+		row := lines[2+i]
+		for _, want := range []string{w.id, w.name, w.typ, w.time} {
+			if !strings.Contains(row, want) {
+				t.Errorf("default row %d must contain %q:\n%s", i, want, row)
+			}
 		}
-	}
-	if strings.Contains(first, "11:52") {
-		t.Errorf("default output must not carry a zone conversion:\n%s", first)
-	}
-
-	app2 := chatsFixtureApp(t)
-	if err := dispatch(newCtx(), app2, "chats", nil); err != nil {
-		t.Fatal(err)
-	}
-	if second := outOf(app2); second != first {
-		t.Errorf("default output must be deterministic:\n%s\n---\n%s", first, second)
+		if strings.Contains(row, "11:52") || strings.Contains(row, "01:49") {
+			t.Errorf("default row %d must not carry a zone conversion:\n%s", i, row)
+		}
 	}
 }
 

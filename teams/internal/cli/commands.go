@@ -205,6 +205,18 @@ func (p *parsedArgs) value(names ...string) string {
 	return ""
 }
 
+// present reports whether any named value flag was GIVEN at all —
+// explicit empty (`--since ""` / `--since=`) is present-but-empty and
+// must be distinguishable from absent by validators.
+func (p *parsedArgs) present(names ...string) bool {
+	for _, n := range names {
+		if _, ok := p.values[n]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *parsedArgs) boolean(names ...string) bool {
 	for _, n := range names {
 		if p.bools[n] {
@@ -372,7 +384,7 @@ func (a *App) cmdMessages(ctx context.Context, args []string) error {
 	// --since <epoch-ms>: drop messages whose originalarrivaltime is
 	// BEFORE the epoch (boundary inclusive) — the first-ingest history
 	// flood guard. Applies to BOTH the table and --json emission.
-	sinceMs, hasSince, err := parseSinceFlag(p.value("since"))
+	sinceMs, hasSince, err := parseSinceFlag(p.value("since"), p.present("since"))
 	if err != nil {
 		return err
 	}
@@ -1323,17 +1335,33 @@ func (a *App) buildSendFilePlan(convID, path, fileName string, size int64, scope
 	}
 }
 
+// sinceMinMs is the smallest plausible epoch-MILLISECONDS --since
+// value: 1e11 ms = 1973-03-10. Anything smaller is seconds-scale (any
+// plausible epoch-seconds value) or garbage — it would silently match
+// EVERY message (filter nothing) and once meant a no-op flag.
+const sinceMinMs = 100_000_000_000
+
 // parseSinceFlag validates --since: absent = no filter; present =
-// epoch MILLISECONDS (int64). Anything else is a loud error naming the
-// flag — never a silently-ignored value.
-func parseSinceFlag(v string) (ms int64, ok bool, err error) {
-	if v == "" {
+// epoch MILLISECONDS (int64, >= sinceMinMs — 1e11 exactly passes).
+// Explicit empty (`--since ""` / `--since=`), non-numeric values, and
+// seconds-scale values are LOUD *usageError (exit 2, consistent with
+// --tz) — never a silently-ignored value.
+func parseSinceFlag(v string, present bool) (ms int64, ok bool, err error) {
+	if !present {
 		return 0, false, nil
+	}
+	if v == "" {
+		return 0, false, &usageError{fmt.Errorf(
+			"invalid --since \"\": value required (epoch milliseconds, e.g. --since 1794295142543)")}
 	}
 	n, perr := strconv.ParseInt(v, 10, 64)
 	if perr != nil {
-		return 0, false, fmt.Errorf(
-			"invalid --since %q: epoch milliseconds expected (e.g. --since 1794295142543)", v)
+		return 0, false, &usageError{fmt.Errorf(
+			"invalid --since %q: epoch milliseconds expected (e.g. --since 1794295142543)", v)}
+	}
+	if n < sinceMinMs {
+		return 0, false, &usageError{fmt.Errorf(
+			"invalid --since %d: epoch MILLISECONDS expected — seconds? multiply by 1000", n)}
 	}
 	return n, true, nil
 }

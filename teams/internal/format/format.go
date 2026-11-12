@@ -3,8 +3,8 @@
 // formatting.ts + react.ts pure functions).
 //
 // LAWS encoded here:
-//   - table timestamps render UTC (callers add +4 for Dubai — the API
-//     gives originalarrivaltime in UTC; do not "fix")
+//   - table timestamps render UTC by default; `--tz` converts the
+//     TABLE render only — raw JSON fields and cached indexes stay UTC
 //   - own messages show a BLANK sender (body + position confirm delivery)
 //   - media/file/image-only messages render marker rows, never dropped
 //   - FluidEmbedCard content NEVER renders into chatsvc HTML — flag it

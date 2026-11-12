@@ -22,26 +22,28 @@ func dubai(t *testing.T) *time.Location {
 	return loc
 }
 
-// Default (nil loc) rendering must be BYTE-IDENTICAL to the classic
-// UTC renderer across all input classes.
-func TestFormatTimestampInDefaultIsByteIdenticalUTC(t *testing.T) {
-	inputs := []string{
-		"2026-11-10T07:53:53.9540000Z",
-		"2026-11-10T11:53:53.9540000+04:00",
-		"",
-		"garbage",
+// Default (nil loc) rendering is pinned to FIXED expected strings per
+// input class (review test-quality note: the old form compared
+// FormatTimestampIn against FormatTimestamp — self-referential, it
+// could never catch both drifting together).
+func TestFormatTimestampInDefaultExactRenders(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"2026-11-10T07:53:53.9540000Z", "2026-11-10 07:53"},
+		{"2026-11-10T11:53:53.9540000+04:00", "2026-11-10 07:53"}, // offset input resolves to its UTC instant
+		{"", ""},
+		{"garbage", "garbage"}, // verbatim fallback (shorter than 16 chars)
+		{"2026-11-10T07:53:53.95", "2026-11-10T07:53"}, // unparseable-but-16-chars: first 16 verbatim
 	}
-	for _, in := range inputs {
-		if got, want := FormatTimestampIn(in, nil), FormatTimestamp(in); got != want {
-			t.Errorf("FormatTimestampIn(%q, nil) = %q, want byte-identical %q", in, got, want)
+	for _, tc := range cases {
+		if got := FormatTimestampIn(tc.in, nil); got != tc.want {
+			t.Errorf("FormatTimestampIn(%q, nil) = %q, want %q", tc.in, got, tc.want)
 		}
-	}
-	if got := FormatTimestampIn("2026-11-10T07:53:53.9540000Z", nil); got != "2026-11-10 07:53" {
-		t.Errorf("default UTC render = %q, want 2026-11-10 07:53", got)
-	}
-	// time.UTC is the same render as the default.
-	if got := FormatTimestampIn("2026-11-10T07:53:53.9540000Z", time.UTC); got != "2026-11-10 07:53" {
-		t.Errorf("explicit UTC render = %q", got)
+		if got := FormatTimestampIn(tc.in, time.UTC); got != tc.want {
+			t.Errorf("FormatTimestampIn(%q, UTC) = %q, want %q (explicit UTC = default)", tc.in, got, tc.want)
+		}
 	}
 }
 

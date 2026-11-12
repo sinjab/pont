@@ -31,7 +31,7 @@ Or directly: `cd teams && go build ./... && go test ./...`
 | `login [--headed]` | harvest ic3/search/presence tokens from a logged-in Chrome profile via CDP. Default lane is headless (`--headless=new` — silent harvest from an existing session); `--headed` for an interactive sign-in. Refuses to save an expired harvest (see auth laws). |
 | `logout` | removes tokens AND the browser profile — destructive to the auto-login lane (warning printed first). To refresh tokens, re-run `login` or `mv` the tokens file aside instead. |
 | `chats [-n N] [--tz Z] [--json]` | conversation list; refreshes the chat index (`last_chats.json`, always UTC). `--tz <IANA-name>` renders the table Time column in a zone (e.g. `Asia/Dubai`); invalid zone = usage error, exit 2. `--json` = raw API objects (system `48:` feeds included). |
-| `messages <chat> [-n N] [--since E] [--tz Z] [--json]` | thread read. `--since <epoch-ms>` emits only messages with `originalarrivaltime` **>=** the epoch (boundary inclusive; table + `--json`) — the first-ingest history-flood guard (a first pull on an old DM registered 40 historical ids as NEW, Nov 12 2026; pass the ledger cursor). `--tz` renders table times in a zone. `--json` is **NEWEST-first**, raw objects, ids/`content`/`originalarrivaltime`/`properties`/attachments/emotions intact (always UTC) — the verification tool for every structured send/edit/react. Table output is chronological, own messages show a blank sender. |
+| `messages <chat> [-n N] [--since E] [--tz Z] [--json]` | thread read. `--since <epoch-ms>` emits only messages with `originalarrivaltime` **>=** the epoch (boundary inclusive; table + `--json`) — the first-ingest history-flood guard (a first pull on an old DM registered 40 historical ids as NEW, Nov 12 2026; pass the ledger cursor). Empty (`--since ""` / `--since=`), non-numeric, and seconds-scale values (< 1e11) are usage errors (exit 2, with a multiply-by-1000 hint for seconds). `--tz` renders table times in a zone. `--json` is **NEWEST-first**, raw objects, ids/`content`/`originalarrivaltime`/`properties`/attachments/emotions intact (always UTC) — the verification tool for every structured send/edit/react. Table output is chronological, own messages show a blank sender. |
 | `send <chat> [msg]` `--html H` \| `--html-file F` \| `--dry-run` | plain mode wraps in a single `<p>` (single-line only); HTML is posted **verbatim** (caller owns structure + escaping). Dry-run prints the exact body, sends nothing. |
 | `dm <user> <msg>` | open/use a 1:1 (people search by name/email, or an `8:orgid:` MRI directly), send a plain opener; prints the resolved thread id for follow-up `send --html-file`. |
 | `members <chat>` | thread roster (verify a thread before first use — a "Chat with X" title can be a group). |
@@ -84,10 +84,23 @@ content.
   recurrence; every command then failed "cdp attach: no page target").
   Refresh-time attach now inspects the port holder: a process whose
   cmdline carries BOTH our exact `--remote-debugging-port` and
-  `--user-data-dir=<profile>` argv tokens is our own stale instance —
+  `--user-data-dir=<profile>` argv ARGUMENTS is our own stale instance —
   terminated and replaced by a fresh launch, then the attach retries.
-  A holder that does not match (foreign server, unidentifiable
-  cmdline) is NEVER killed — the error names its PID + full cmdline.
+  The profile match only counts when the argument provably ends at the
+  path (the next cmdline span is a flag or end-of-line — a foreign
+  `/tmp/x other` profile renders as two spans and classifies foreign),
+  and Chrome child processes (`--type=…`, which inherit the browser
+  argv) classify foreign too. A holder that does not match (foreign
+  server, unidentifiable cmdline) is NEVER killed — the error names
+  its PID + full cmdline. A profile path containing whitespace cannot
+  be proven from `ps` output (it joins argv with spaces, no
+  boundaries) — classification refuses with an error naming the
+  rename fix, and the post-run cleanup kill is gated the same way
+  (only proven-own MAIN holders on the port+profile die; renderer
+  children never hold the listen socket). A page-less signature is
+  re-probed after ~500 ms before recovery fires, so a still-booting
+  fresh launch is not mistaken for a corpse; the direct-binary launch
+  lane reaps its Chrome child on exit (no zombie).
 - **Expired-harvest law:** `login` checks `ic3.expires_on` before
   writing and refuses to save an already-expired harvest (the silent
   stale-profile trap), pointing at the recovery: `mv` the tokens file
@@ -207,7 +220,9 @@ rendering.
 - [ ] `media`/`file` download on a real message (byte-compare)
 - [ ] CDP port 9341 free + Chrome headless launch/kill cycle,
       including the stale page-less holder recovery (own corpse →
-      replaced; foreign holder → named, never killed)
+      replaced; foreign holder → named, never killed) and the
+      own-shape-gated cleanup kill (foreign holder on the port
+      survives; own main holder dies; no zombie after exit)
 - [ ] only after the read-only diffs are green: the send lanes, on the
       operator-designated test thread, one command at a time
 - [ ] `recordings`/`transcript` against a real recording (the

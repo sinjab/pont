@@ -162,6 +162,71 @@ func TestMessagesSinceInvalidRejected(t *testing.T) {
 	}
 }
 
+// (hardening, review 3/3 + claude) Three LOUD rejections and one
+// boundary — all *usageError (exit 2, consistent with --tz):
+//
+//   - explicit empty (`--since ""` / `--since=`) silently meant
+//     NO filter before — reject;
+//   - seconds-scale values (< 1e11: pre-1973 in epoch-ms, and any
+//     plausible epoch-SECONDS value) silently filtered NOTHING before
+//     — reject with the multiply-by-1000 hint;
+//   - 1e11 EXACTLY (1973-03-10T01:46:40Z in ms) is the boundary and
+//     passes.
+func TestMessagesSinceHardRejections(t *testing.T) {
+	base := []string{"19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2"}
+	secs := fmt.Sprint(1794295142) // the fixture boundary in SECONDS
+
+	cases := []struct {
+		name        string
+		args        []string
+		wantInError []string
+	}{
+		{"explicit empty value", append(append([]string{}, base...), "--since", ""), []string{"--since"}},
+		{"explicit empty inline", append(append([]string{}, base...), "--since="), []string{"--since"}},
+		{"seconds-scale value", append(append([]string{}, base...), "--since", secs), []string{"MILLISECONDS", "multiply by 1000"}},
+	}
+	for _, tc := range cases {
+		app := sinceApp(t)
+		err := dispatch(newCtx(), app, "messages", tc.args)
+		if err == nil {
+			t.Fatalf("%s: must be a loud error, not a silent no-filter", tc.name)
+		}
+		for _, want := range tc.wantInError {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error must mention %q: %v", tc.name, want, err)
+			}
+		}
+		if _, ok := err.(*usageError); !ok {
+			t.Errorf("%s: must be a *usageError (exit 2, like --tz), got %T", tc.name, err)
+		}
+	}
+
+	// Unit level: absent stays no-filter; the 1e11 boundary passes;
+	// one below it rejects with the hint.
+	if _, ok, err := parseSinceFlag("", false); err != nil || ok {
+		t.Errorf("absent flag must stay no-filter: ok=%v err=%v", ok, err)
+	}
+	if ms, ok, err := parseSinceFlag("100000000000", true); err != nil || !ok || ms != 100000000000 {
+		t.Errorf("1e11 exactly must pass (boundary): ms=%d ok=%v err=%v", ms, ok, err)
+	}
+	if _, _, err := parseSinceFlag("99999999999", true); err == nil || !strings.Contains(err.Error(), "multiply by 1000") {
+		t.Errorf("1e11-1 must reject with the seconds hint: %v", err)
+	}
+}
+
+// Main exits 2 for the hardened rejections (usage mistake), not 1.
+func TestMessagesSinceUsageExitCode(t *testing.T) {
+	dir := t.TempDir()
+	if code := Main([]string{"--state-dir", dir, "messages",
+		"19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2", "--since", "1794295142"}); code != 2 {
+		t.Errorf("Main exit code (seconds-scale --since) = %d, want 2 (usage error)", code)
+	}
+	if code := Main([]string{"--state-dir", dir, "messages",
+		"19:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@thread.v2", "--since", ""}); code != 2 {
+		t.Errorf("Main exit code (empty --since) = %d, want 2 (usage error)", code)
+	}
+}
+
 // The flag is documented in the usage text.
 func TestMessagesSinceDocumentedInUsage(t *testing.T) {
 	app := testApp(t)

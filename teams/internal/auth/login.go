@@ -132,7 +132,7 @@ func (h *CDPHarvester) Harvest(ctx context.Context, waitTimeout time.Duration) (
 		return nil, err
 	}
 	if launched && h.KillAfter {
-		defer cdp.KillChrome(h.Port)
+		defer cdp.KillChrome(h.Port, h.State.BrowserProfilePath())
 	}
 
 	// Stale-holder recovery (receipt Nov 12 2026): a page-less Chrome
@@ -144,7 +144,7 @@ func (h *CDPHarvester) Harvest(ctx context.Context, waitTimeout time.Duration) (
 	}
 	if relaunched && !launched && h.KillAfter {
 		// We own the recovery replacement too.
-		defer cdp.KillChrome(h.Port)
+		defer cdp.KillChrome(h.Port, h.State.BrowserProfilePath())
 	}
 	defer conn.Close()
 
@@ -374,7 +374,7 @@ func AcquireSharePointToken(ctx context.Context, state *config.State, port int, 
 		return "", err
 	}
 	if launched {
-		defer cdp.KillChrome(port)
+		defer cdp.KillChrome(port, state.BrowserProfilePath())
 	}
 
 	conn, relaunched, err := cdp.AttachWithRecovery(ctx, port, state.BrowserProfilePath(), true)
@@ -382,7 +382,7 @@ func AcquireSharePointToken(ctx context.Context, state *config.State, port int, 
 		return "", err
 	}
 	if relaunched && !launched {
-		defer cdp.KillChrome(port)
+		defer cdp.KillChrome(port, state.BrowserProfilePath())
 	}
 	defer conn.Close()
 
