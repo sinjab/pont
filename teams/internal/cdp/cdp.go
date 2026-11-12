@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -90,14 +91,37 @@ func debugPortAlive(ctx context.Context, port int) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
+// Spawn seams (swapped in unit tests — tests never exercise the live
+// spawn lanes). spawnDirect starts the browser binary; spawnOpen
+// rides LaunchServices (`open -na`).
+var (
+	spawnDirect = func(cmd *exec.Cmd) error { return startReaped(cmd) }
+	spawnOpen   = func(args []string) error { return exec.Command("open", args...).Run() }
+)
+
+// launchedPid retains the PID of the most recent Chrome this process
+// launched on the direct binary lane (0 = none yet / the open lane,
+// which never learns a pid). It closes the launched-but-not-yet-
+// listening window lsof cannot see: KillChrome can still reach that
+// orphan after re-verifying its cmdline (killRetainedLauncher).
+var launchedPid atomic.Int64
+
 // LaunchChrome starts a NEW real Google Chrome with remote debugging.
 // headless adds --headless=new (the silent harvest/download lane);
-// interactive login omits it so the operator can sign in. The direct
-// binary lane starts the browser MAIN process and reaps it in the
-// background when it exits (a started-but-never-Waited child stays a
-// zombie); the `open -na` fallback lane exits as soon as LaunchServices
-// accepts and Run() reaps the launcher child the same way.
+// interactive login omits it so the operator can sign in. The profile
+// path is validated BEFORE any spawn: a whitespace-bearing profile
+// can never be proven ours later (ps carries no argv boundaries), so
+// the deferred cleanup kill would refuse and orphan the Chrome —
+// refuse at launch with the rename fix instead. The direct binary
+// lane starts the browser MAIN process, reaps it in the background
+// when it exits (a started-but-never-Waited child stays a zombie),
+// and retains its PID for the cleanup kill; the `open -na` fallback
+// lane exits as soon as LaunchServices accepts and Run() reaps the
+// launcher child the same way.
 func LaunchChrome(port int, profileDir string, headless bool) error {
+	if err := validateProfileDir(profileDir); err != nil {
+		return err
+	}
 	// Direct binary launch, NOT `open -na "Google Chrome" --args …`:
 	// on macOS, `open --args` flags only apply on a COLD app launch —
 	// when the user's main Chrome is already running, `open -na`
@@ -118,7 +142,7 @@ func LaunchChrome(port int, profileDir string, headless bool) error {
 			args = append(args, "--headless=new")
 		}
 		args = append(args, "about:blank")
-		return exec.Command("open", args...).Run()
+		return spawnOpen(args)
 	}
 	args := []string{
 		fmt.Sprintf("--remote-debugging-port=%d", port),
@@ -129,7 +153,14 @@ func LaunchChrome(port int, profileDir string, headless bool) error {
 		args = append(args, "--headless=new")
 	}
 	args = append(args, "about:blank")
-	return startReaped(exec.Command(bin, args...))
+	cmd := exec.Command(bin, args...)
+	if err := spawnDirect(cmd); err != nil {
+		return err
+	}
+	if cmd.Process != nil {
+		launchedPid.Store(int64(cmd.Process.Pid))
+	}
+	return nil
 }
 
 // startReaped starts cmd and reaps it in the background when it exits
@@ -167,16 +198,43 @@ func EnsureChrome(ctx context.Context, port int, profileDir string, headless boo
 // kills NOTHING. Only call this when EnsureChrome reported
 // launched=true.
 func KillChrome(port int, profileDir string) {
-	class, err := ClassifyPortHolders(port, profileDir, listPortHolders(port))
-	if err != nil {
-		// Unprovable (e.g. whitespace in the profile path): refuse to
-		// kill rather than guess. The attach/recovery lane surfaces
-		// the same error loudly on its paths.
+	holders, ierr := listPortHolders(port)
+	if ierr != nil {
+		// Uninspectable port: refuse to kill rather than guess (the
+		// attach/recovery lane surfaces the same condition loudly).
 		return
 	}
+	class, err := ClassifyPortHolders(port, profileDir, holders)
+	if err != nil {
+		// Unprovable (e.g. whitespace in the profile path): refuse to
+		// kill rather than guess.
+		return
+	}
+	killed := map[int]bool{}
 	for _, own := range class.Own {
 		_ = terminateHolder(own.PID)
+		killed[own.PID] = true
 	}
+	killRetainedLauncher(port, profileDir, killed)
+}
+
+// killRetainedLauncher terminates the Chrome THIS process launched
+// directly when the port-holder scan did not already cover it — the
+// launched-but-not-yet-listening orphan (claude R2 P3) that lsof
+// cannot see yet. The kill-safety fence governs: the pid's CURRENT
+// cmdline is re-verified against the exact launch shape first — a
+// recycled pid or any foreign process is never killed on the retained
+// value alone.
+func killRetainedLauncher(port int, profileDir string, killed map[int]bool) {
+	pid := int(launchedPid.Load())
+	if pid <= 0 || killed[pid] {
+		return
+	}
+	own, err := OwnLaunchShape(readCmdline(pid), port, profileDir)
+	if err != nil || !own {
+		return
+	}
+	_ = terminateHolder(pid)
 }
 
 // listTargets fetches /json/list from the debug port (bounded client).

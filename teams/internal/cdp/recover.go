@@ -17,10 +17,14 @@
 //     recovery runs before Attach's 20-second retry burn. A freshly
 //     launched Chrome does not answer /json/version yet — boot never
 //     trips this check.
-//  2. The port holders are listed (lsof listeners + ps cmdlines) and
+//  2. The port holders are listed (lsof listeners + ps cmdlines,
+//     FAILING CLOSED on an inspection error — never "no holders") and
 //     classified by OwnLaunchShape: a cmdline is OURS only when it
 //     carries BOTH the exact --remote-debugging-port=<port> and
-//     --user-data-dir=<profile> argv tokens.
+//     --user-data-dir=<profile> argv ARGUMENTS, with the profile
+//     argument's end PROVEN (end-of-cmdline or an allowlisted
+//     follow-up span). A whitespace-bearing profile path is refused
+//     up front — at launch, before any spawn.
 //  3. Own stale instances are terminated and a fresh headless Chrome
 //     is relaunched on the same profile; a FOREIGN holder is never
 //     killed — the error names its PID and full cmdline.
@@ -28,6 +32,7 @@ package cdp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +46,19 @@ import (
 type PortHolder struct {
 	PID     int
 	Cmdline string
+}
+
+// afterProfileAllowlist is the CLOSED set of argv spans that may
+// FOLLOW our "--user-data-dir=<profile>" argument and still prove the
+// argument ended there (codex R2: a "-" prefix alone proves nothing —
+// a foreign profile "/tmp/team --other" renders as the two spans
+// "--user-data-dir=/tmp/team" + "--other"). Every span teamsctl
+// itself ever emits after the profile flag is listed; end-of-cmdline
+// also proves the end. Anything else is ambiguous → foreign.
+var afterProfileAllowlist = map[string]bool{
+	"--no-first-run": true,
+	"--headless=new": true,
+	"about:blank":    true,
 }
 
 // OwnLaunchShape reports whether a cmdline is exactly the shape
@@ -61,23 +79,37 @@ type PortHolder struct {
 //     from a cmdline — refuse with a pointed error instead of
 //     guessing (the caller must not kill anything);
 //   - a "--user-data-dir=X" match only counts when the argument
-//     provably ENDS at X: the next whitespace span must be a new
-//     argument (a flag) or end-of-cmdline. Otherwise the real
-//     argument may continue — "--user-data-dir=/tmp/team" + "other"
-//     spans render identically to a foreign profile "/tmp/team
-//     other", which token-presence matching would miskill.
+//     provably ENDS at X: end-of-cmdline, or the next span is in
+//     afterProfileAllowlist (the closed set of spans teamsctl itself
+//     emits after the profile flag). Otherwise the real argument may
+//     continue — "--user-data-dir=/tmp/team" + "other" spans render
+//     identically to a foreign profile "/tmp/team other", which
+//     token-presence matching would miskill.
+//
+// validateProfileDir refuses whitespace-bearing profile paths UP
+// FRONT — at launch (the root fix: attach can succeed while the
+// deferred cleanup kill later refuses on the same unprovability,
+// orphaning the Chrome) and at classification. ps output joins argv
+// with spaces, so a space-bearing --user-data-dir argument can never
+// be proven; every owner/kill decision refuses to guess.
+func validateProfileDir(profileDir string) error {
+	if i := strings.IndexFunc(filepath.Clean(profileDir), unicode.IsSpace); i >= 0 {
+		return fmt.Errorf(
+			"profile path %q contains whitespace: a space-bearing --user-data-dir argument cannot be proven from ps output (no argv boundaries) — rename the profile directory; launch, ownership, and kill checks refuse to guess",
+			profileDir)
+	}
+	return nil
+}
+
 func OwnLaunchShape(cmdline string, port int, profileDir string) (bool, error) {
 	if cmdline == "" || profileDir == "" {
 		return false, nil
 	}
-	clean := filepath.Clean(profileDir)
-	if i := strings.IndexFunc(clean, unicode.IsSpace); i >= 0 {
-		return false, fmt.Errorf(
-			"profile path %q contains whitespace: a space-bearing --user-data-dir argument cannot be proven from ps output (no argv boundaries) — rename the profile directory; ownership checks refuse to guess",
-			profileDir)
+	if err := validateProfileDir(profileDir); err != nil {
+		return false, err
 	}
 	wantPort := "--remote-debugging-port=" + strconv.Itoa(port)
-	wantProfile := "--user-data-dir=" + clean
+	wantProfile := "--user-data-dir=" + filepath.Clean(profileDir)
 	toks := strings.Fields(cmdline)
 	hasPort, hasProfile := false, false
 	for i, tok := range toks {
@@ -93,9 +125,9 @@ func OwnLaunchShape(cmdline string, port int, profileDir string) (bool, error) {
 			hasPort = true
 		case wantProfile:
 			// Paths CAN continue across spans (space-bearing argv):
-			// only a following flag (or nothing) proves the argument
-			// ended exactly at the match.
-			if i+1 == len(toks) || strings.HasPrefix(toks[i+1], "-") {
+			// only end-of-cmdline or an allowlisted follow-up span
+			// proves the argument ended exactly at the match.
+			if i+1 == len(toks) || afterProfileAllowlist[toks[i+1]] {
 				hasProfile = true
 			}
 		}
@@ -136,6 +168,7 @@ var (
 	listPortHolders  = defaultListPortHolders
 	terminateHolder  = defaultTerminateHolder
 	launchChromeLane = LaunchChrome
+	readCmdline      = procCmdline
 )
 
 // holderReleaseWait bounds how long a terminated own instance gets to
@@ -143,23 +176,50 @@ var (
 var holderReleaseWait = 5 * time.Second
 
 // defaultListPortHolders returns the PIDs LISTENING on the port with
-// their full cmdlines (lsof + ps). Best-effort: nil when lsof fails
-// (treated as "no holder" only after ClassifyPortHolders sees nothing).
-func defaultListPortHolders(port int) []PortHolder {
+// their full cmdlines (lsof + ps). FAILS CLOSED: an lsof that cannot
+// run, or answers garbage, is an inspection ERROR — the caller
+// refuses to act on a port it could not inspect (never "no holders").
+func defaultListPortHolders(port int) ([]PortHolder, error) {
 	out, err := exec.Command("lsof",
 		"-ti", fmt.Sprintf("tcp:%d", port), "-sTCP:LISTEN").Output()
-	if err != nil {
-		return nil // not held / lsof unavailable
+	holders, perr := parseHolderOutput(out, err)
+	if perr != nil {
+		return nil, perr
+	}
+	for i := range holders {
+		holders[i].Cmdline = readCmdline(holders[i].PID)
+	}
+	return holders, nil
+}
+
+// parseHolderOutput classifies lsof stdout + run error into holders.
+// lsof exits 1 with EMPTY output when nothing listens — that is a
+// clean miss, not an error. A spawn failure (lsof missing), a
+// non-zero exit WITH output, or non-numeric/non-positive pid lines
+// are inspection errors: fail closed, never silently "no holders"
+// (the r1 code skipped garbage lines and could relaunch onto a port
+// an unread process was holding).
+func parseHolderOutput(stdout []byte, runErr error) ([]PortHolder, error) {
+	text := strings.TrimSpace(string(stdout))
+	if runErr != nil {
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) && text == "" {
+			return nil, nil // lsof's clean "no matches" exit
+		}
+		return nil, fmt.Errorf("lsof: %v", runErr)
+	}
+	if text == "" {
+		return nil, nil
 	}
 	var holders []PortHolder
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		pid, err := strconv.Atoi(strings.TrimSpace(line))
 		if err != nil || pid <= 0 {
-			continue
+			return nil, fmt.Errorf("lsof: unparsable holder line %q", line)
 		}
-		holders = append(holders, PortHolder{PID: pid, Cmdline: procCmdline(pid)})
+		holders = append(holders, PortHolder{PID: pid})
 	}
-	return holders
+	return holders, nil
 }
 
 // procCmdline reads a process's full argv via ps ("" when unreadable).
@@ -185,7 +245,13 @@ func defaultTerminateHolder(pid int) error {
 // A successful return always means a fresh Chrome was launched — the
 // caller retries the attach.
 func RecoverPort(ctx context.Context, port int, profileDir string, headless bool) error {
-	class, err := ClassifyPortHolders(port, profileDir, listPortHolders(port))
+	holders, ierr := listPortHolders(port)
+	if ierr != nil {
+		return fmt.Errorf(
+			"port %d recovery: could not inspect port holders: %v — refusing to relaunch on an uninspectable port",
+			port, ierr)
+	}
+	class, err := ClassifyPortHolders(port, profileDir, holders)
 	if err != nil {
 		return fmt.Errorf("port %d recovery: %w", port, err)
 	}
@@ -210,7 +276,9 @@ func RecoverPort(ctx context.Context, port int, profileDir string, headless bool
 	}
 	deadline := time.Now().Add(holderReleaseWait)
 	for time.Now().Before(deadline) {
-		if len(listPortHolders(port)) == 0 {
+		// An inspection error here is "cannot confirm release" — keep
+		// waiting; the timeout below errors rather than guessing.
+		if cur, ierr := listPortHolders(port); ierr == nil && len(cur) == 0 {
 			return launchChromeLane(port, profileDir, headless)
 		}
 		select {

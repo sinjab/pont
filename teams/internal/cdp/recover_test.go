@@ -14,9 +14,12 @@ package cdp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +72,14 @@ func TestOwnLaunchShapeMatches(t *testing.T) {
 		// it. It must classify foreign: the span after the match is
 		// "other" (not a flag), so the argument may continue.
 		{"foreign space-bearing profile spans two tokens", chromeCmdline(9341, "/tmp/team other", true), 9341, "/tmp/team", false},
+		// SPAN-END ALLOWLIST (codex R2): "next span starts with -" is
+		// NOT proof of argument end — a foreign profile "/tmp/team
+		// --other" renders as "--user-data-dir=/tmp/team" + "--other".
+		// Only an allowlisted Chrome span (or end-of-cmdline) proves
+		// the argument ended; anything else is ambiguous = foreign.
+		{"foreign profile followed by an unrelated dash span", chromeCmdline(9341, "/tmp/team --other", true), 9341, "/tmp/team", false},
+		{"foreign profile followed by an allowlist-lookalike span", chromeCmdline(9341, "/tmp/team --no-first-runx", true), 9341, "/tmp/team", false},
+		{"allowlisted about:blank after the profile proves the end", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=9341 --user-data-dir=" + testProfile + " about:blank", 9341, testProfile, true},
 		// A Chrome CHILD (renderer/gpu/utility) inherits the browser
 		// argv — never the main process we launched.
 		{"renderer child echoing the argv", chromeCmdline(9341, testProfile, true) + " --type=renderer", 9341, testProfile, false},
@@ -180,13 +191,13 @@ type recoverHarness struct {
 func withRecoverHarness(t *testing.T, holders []PortHolder) *recoverHarness {
 	t.Helper()
 	h := &recoverHarness{holders: holders}
-	oldList, oldTerm, oldLaunch := listPortHolders, terminateHolder, launchChromeLane
-	listPortHolders = func(port int) []PortHolder {
+	oldList, oldTerm, oldLaunch, oldRead := listPortHolders, terminateHolder, launchChromeLane, readCmdline
+	listPortHolders = func(port int) ([]PortHolder, error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		out := make([]PortHolder, len(h.holders))
 		copy(out, h.holders)
-		return out
+		return out, nil
 	}
 	terminateHolder = func(pid int) error {
 		h.mu.Lock()
@@ -208,8 +219,9 @@ func withRecoverHarness(t *testing.T, holders []PortHolder) *recoverHarness {
 		h.launchArgs = []interface{}{port, profileDir, headless}
 		return nil
 	}
+	readCmdline = func(pid int) string { return "" } // retained-pid verify sees nothing own by default
 	t.Cleanup(func() {
-		listPortHolders, terminateHolder, launchChromeLane = oldList, oldTerm, oldLaunch
+		listPortHolders, terminateHolder, launchChromeLane, readCmdline = oldList, oldTerm, oldLaunch, oldRead
 	})
 	return h
 }
@@ -357,6 +369,204 @@ func TestRecoverPortRefusesSpaceProfile(t *testing.T) {
 	}
 	if len(h.killed) != 0 {
 		t.Errorf("refusal must kill nothing, killed=%v", h.killed)
+	}
+}
+
+// (fail-closed, codex R1) A failed/garbled lsof inspection must
+// REFUSE recovery — never relaunch onto a port we could not inspect
+// (the r1 code treated an lsof failure as "no holders" and relaunched
+// blindly). RED-FIRST against the old best-effort nil.
+func TestRecoverPortFailsClosedOnInspectionError(t *testing.T) {
+	h := withRecoverHarness(t, nil)
+	listPortHolders = func(port int) ([]PortHolder, error) {
+		return nil, fmt.Errorf("lsof: garbled output")
+	}
+	err := RecoverPort(context.Background(), 9341, testProfile, true)
+	if err == nil {
+		t.Fatal("an inspection failure must refuse recovery (fail closed)")
+	}
+	for _, want := range []string{"inspect", "9341"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal must name %q: %v", want, err)
+		}
+	}
+	if h.launched != 0 {
+		t.Errorf("nothing may relaunch onto an uninspectable port, launches=%d", h.launched)
+	}
+	if len(h.killed) != 0 {
+		t.Errorf("nothing may be killed either, killed=%v", h.killed)
+	}
+}
+
+// KillChrome likewise kills NOTHING when the port cannot be inspected.
+func TestKillChromeFailsClosedOnInspectionError(t *testing.T) {
+	h := withRecoverHarness(t, []PortHolder{
+		{PID: 4242, Cmdline: chromeCmdline(9341, testProfile, true)},
+	})
+	listPortHolders = func(port int) ([]PortHolder, error) {
+		return nil, fmt.Errorf("lsof: opendir: permission denied")
+	}
+	KillChrome(9341, testProfile)
+	if len(h.killed) != 0 {
+		t.Errorf("an uninspectable port must kill nothing, killed=%v", h.killed)
+	}
+}
+
+// (pure parser) lsof output classification: exit-1-with-no-output is
+// a CLEAN "no holders"; spawn failures and garbled output are
+// INSPECTION errors (fail closed); pid lines parse.
+func TestParseHolderOutput(t *testing.T) {
+	// Clean miss: lsof exits 1 with empty stdout when nothing listens.
+	exitMiss := &exec.ExitError{}
+	holders, err := parseHolderOutput(nil, exitMiss)
+	if err != nil || len(holders) != 0 {
+		t.Errorf("exit-1 empty output = clean no-holders, got %v %v", holders, err)
+	}
+	holders, err = parseHolderOutput([]byte("\n"), exitMiss)
+	if err != nil || len(holders) != 0 {
+		t.Errorf("whitespace-only output = clean no-holders, got %v %v", holders, err)
+	}
+	// Spawn failure (lsof missing entirely): inspection error.
+	if _, err := parseHolderOutput(nil, errors.New("exec: lsof: executable file not found")); err == nil {
+		t.Error("a spawn failure must be an inspection error")
+	}
+	// Garbage on stdout: inspection error, never silently "no holders".
+	if _, err := parseHolderOutput([]byte("garbage\n"), nil); err == nil {
+		t.Error("non-numeric output must be an inspection error")
+	}
+	if _, err := parseHolderOutput([]byte("4242\n0\n"), nil); err == nil {
+		t.Error("a non-positive pid must be an inspection error")
+	}
+	if _, err := parseHolderOutput([]byte("4242\njunk\n"), exitMiss); err == nil {
+		t.Error("exit!=0 WITH output must be an inspection error")
+	}
+	// Plain pid lines parse.
+	holders, err = parseHolderOutput([]byte("4242\n9999\n"), nil)
+	if err != nil || len(holders) != 2 || holders[0].PID != 4242 || holders[1].PID != 9999 {
+		t.Errorf("pid lines must parse, got %v %v", holders, err)
+	}
+}
+
+// (launch-time validation, root fix) A whitespace-bearing profileDir
+// is refused BEFORE any spawn: attach could succeed and the deferred
+// cleanup kill would then refuse (unprovable shape), orphaning the
+// Chrome. The spawn seams record calls — a whitespace profile must
+// never reach either exec lane.
+func TestLaunchChromeRefusesWhitespaceProfile(t *testing.T) {
+	direct, opened := 0, 0
+	oldDirect, oldOpen := spawnDirect, spawnOpen
+	spawnDirect = func(cmd *exec.Cmd) error { direct++; return nil }
+	spawnOpen = func(args []string) error { opened++; return nil }
+	t.Cleanup(func() { spawnDirect, spawnOpen = oldDirect, oldOpen })
+
+	err := LaunchChrome(9341, "/Users/op/my profile", true)
+	if err == nil {
+		t.Fatal("a whitespace profile must be refused at launch")
+	}
+	for _, want := range []string{"whitespace", "rename"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal must say %q: %v", want, err)
+		}
+	}
+	if direct != 0 || opened != 0 {
+		t.Errorf("no spawn lane may run for a whitespace profile: direct=%d open=%d", direct, opened)
+	}
+
+	// Same refusal through EnsureChrome (dead port -> launch lane).
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	dead.Close() // nothing listens: debugPortAlive is false
+	launched, err := EnsureChrome(context.Background(), portOfServer(dead), "/Users/op/my profile", true)
+	if err == nil || launched {
+		t.Errorf("EnsureChrome must propagate the refusal: launched=%v err=%v", launched, err)
+	}
+	if direct != 0 || opened != 0 {
+		t.Errorf("EnsureChrome must not spawn either: direct=%d open=%d", direct, opened)
+	}
+}
+
+// A clean profile still reaches the spawn lane exactly once (the
+// validation must not over-refuse) and the launched PID is retained
+// for the cleanup kill.
+func TestLaunchChromeCleanProfileSpawns(t *testing.T) {
+	direct := 0
+	oldDirect, oldOpen := spawnDirect, spawnOpen
+	spawnDirect = func(cmd *exec.Cmd) error {
+		direct++
+		cmd.Process = &os.Process{Pid: 5555} // what a real Start() sets
+		return nil
+	}
+	spawnOpen = func(args []string) error { return nil }
+	t.Cleanup(func() { spawnDirect, spawnOpen = oldDirect, oldOpen })
+	oldPid := launchedPid.Load()
+	t.Cleanup(func() { launchedPid.Store(oldPid) })
+
+	if err := LaunchChrome(9341, testProfile, true); err != nil {
+		t.Fatalf("clean profile must launch: %v", err)
+	}
+	if direct != 1 {
+		t.Errorf("exactly one direct spawn expected, got %d", direct)
+	}
+	if got := launchedPid.Load(); got != 5555 {
+		t.Errorf("launched PID must be retained for cleanup, got %d", got)
+	}
+}
+
+// (retained launcher PID, claude R2 P3) The launched-but-not-yet-
+// listening orphan: lsof sees no holders yet, but the retained PID
+// (verified against the launch shape) is killed.
+func TestKillChromeKillsRetainedLaunchedPid(t *testing.T) {
+	h := withRecoverHarness(t, nil) // no holders visible yet
+	oldRead := readCmdline
+	readCmdline = func(pid int) string {
+		if pid == 5555 {
+			return chromeCmdline(9341, testProfile, true)
+		}
+		return ""
+	}
+	t.Cleanup(func() { readCmdline = oldRead })
+	oldPid := launchedPid.Load()
+	launchedPid.Store(5555)
+	t.Cleanup(func() { launchedPid.Store(oldPid) })
+
+	KillChrome(9341, testProfile)
+	if len(h.killed) != 1 || h.killed[0] != 5555 {
+		t.Errorf("the retained launched PID must be killed (shape-verified), killed=%v", h.killed)
+	}
+}
+
+// The retained value alone is NOT a kill license: the pid's CURRENT
+// cmdline must still match the launch shape (pid recycling, or the
+// Chrome died and something else took the pid).
+func TestKillChromeRetainedPidReverified(t *testing.T) {
+	h := withRecoverHarness(t, nil)
+	oldRead := readCmdline
+	readCmdline = func(pid int) string {
+		return "/usr/local/bin/node dev-server.js --listen 9341" // recycled pid
+	}
+	t.Cleanup(func() { readCmdline = oldRead })
+	oldPid := launchedPid.Load()
+	launchedPid.Store(5555)
+	t.Cleanup(func() { launchedPid.Store(oldPid) })
+
+	KillChrome(9341, testProfile)
+	if len(h.killed) != 0 {
+		t.Errorf("a recycled/foreign pid on the retained slot must NOT be killed, killed=%v", h.killed)
+	}
+}
+
+// When the holder scan already killed the retained pid as an own
+// holder, it is not killed twice.
+func TestKillChromeRetainedPidKilledOnce(t *testing.T) {
+	h := withRecoverHarness(t, []PortHolder{
+		{PID: 5555, Cmdline: chromeCmdline(9341, testProfile, true)},
+	})
+	oldPid := launchedPid.Load()
+	launchedPid.Store(5555)
+	t.Cleanup(func() { launchedPid.Store(oldPid) })
+
+	KillChrome(9341, testProfile)
+	if len(h.killed) != 1 || h.killed[0] != 5555 {
+		t.Errorf("exactly one kill expected, killed=%v", h.killed)
 	}
 }
 

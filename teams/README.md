@@ -87,20 +87,31 @@ content.
   `--user-data-dir=<profile>` argv ARGUMENTS is our own stale instance —
   terminated and replaced by a fresh launch, then the attach retries.
   The profile match only counts when the argument provably ends at the
-  path (the next cmdline span is a flag or end-of-line — a foreign
-  `/tmp/x other` profile renders as two spans and classifies foreign),
-  and Chrome child processes (`--type=…`, which inherit the browser
-  argv) classify foreign too. A holder that does not match (foreign
-  server, unidentifiable cmdline) is NEVER killed — the error names
-  its PID + full cmdline. A profile path containing whitespace cannot
-  be proven from `ps` output (it joins argv with spaces, no
-  boundaries) — classification refuses with an error naming the
-  rename fix, and the post-run cleanup kill is gated the same way
-  (only proven-own MAIN holders on the port+profile die; renderer
-  children never hold the listen socket). A page-less signature is
-  re-probed after ~500 ms before recovery fires, so a still-booting
-  fresh launch is not mistaken for a corpse; the direct-binary launch
-  lane reaps its Chrome child on exit (no zombie).
+  path (the next cmdline span must be one teamsctl itself emits after
+  the profile flag — `--no-first-run`, `--headless=new`, `about:blank`
+  — or end-of-line; a foreign `/tmp/x other` or `/tmp/x --other`
+  profile renders as continuation spans and classifies foreign), and
+  Chrome child processes (`--type=…`, which inherit the browser argv)
+  classify foreign too. A holder that does not match (foreign server,
+  unidentifiable cmdline) is NEVER killed — the error names its PID +
+  full cmdline. A failed or garbled `lsof` inspection fails CLOSED:
+  recovery refuses to relaunch onto a port it could not inspect
+  (exit-1-with-no-output from lsof is the clean "no holders" miss).
+  A profile path containing whitespace cannot be proven from `ps`
+  output (it joins argv with spaces, no boundaries) — it is refused
+  with an error naming the rename fix AT LAUNCH, before any spawn
+  (the root fix: attach could succeed while the deferred cleanup kill
+  refused on the same unprovability, orphaning the Chrome), and the
+  classification/cleanup lanes refuse the same way. The post-run
+  cleanup kill is gated the same way (only proven-own MAIN holders on
+  the port+profile die; renderer children never hold the listen
+  socket) and additionally kills the retained launched PID —
+  re-verified against the launch shape first — covering the
+  launched-but-not-yet-listening orphan `lsof` cannot see. A page-less
+  signature is re-probed after ~500 ms before recovery fires, so a
+  still-booting fresh launch is not mistaken for a corpse; the
+  direct-binary launch lane reaps its Chrome child on exit (no
+  zombie).
 - **Expired-harvest law:** `login` checks `ic3.expires_on` before
   writing and refuses to save an already-expired harvest (the silent
   stale-profile trap), pointing at the recovery: `mv` the tokens file
@@ -222,7 +233,8 @@ rendering.
       including the stale page-less holder recovery (own corpse →
       replaced; foreign holder → named, never killed) and the
       own-shape-gated cleanup kill (foreign holder on the port
-      survives; own main holder dies; no zombie after exit)
+      survives; own main holder dies; no zombie after exit);
+      a whitespace-bearing `--profile` errors before any spawn
 - [ ] only after the read-only diffs are green: the send lanes, on the
       operator-designated test thread, one command at a time
 - [ ] `recordings`/`transcript` against a real recording (the
