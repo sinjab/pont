@@ -83,12 +83,12 @@ runtime state (`~/.local/bin/teams-cli`, `~/.teams-cli/`) and must make no
 live Teams network calls from builds, tests, or dev loops; live smoke is
 operator-gated (phase 2), and teamsctl dev runtime state stays under
 `teams/dev-state/`.
-teamsctl may terminate only processes whose full cmdline provably matches its own launch shape (exact port flag AND exact profile argument, span-end proven); pattern-based or wildcard kills are forbidden.
+teamsctl may terminate only processes whose full cmdline provably matches its own launch shape (exact port flag AND exact profile argument, span-end proven — end-of-cmdline or a closed allowlist of follow-up spans: --no-first-run, --headless=new, about:blank; a bare "-" prefix is NOT proof); pattern-based or wildcard kills are forbidden.
 
 teams test fixtures live in `teams/testdata/` and are enforced synthetic by
 `internal/scrub` — new fixtures must pass that scanner (single-char-repeat
 GUIDs, no real names/emails/hosts, no unscanned base64 payloads).
-CDP-lane tests must never touch live port 9341 or any real Chrome — the cdp package exposes the process-touching paths as testable seams (listPortHolders, terminateHolder, killChromeFn, pagelessHolder); production kill/terminate/list code runs exclusively through them — test
+CDP-lane tests must never touch live port 9341 or any real Chrome — the cdp package exposes the process-touching paths as testable seams (listPortHolders, terminateHolder, killChromeFn, pagelessHolder, readCmdline, spawnDirect/spawnOpen); production kill/terminate/list code runs exclusively through them — test
 the detection/decision logic through seams and httptest servers (recovery
 code can terminate processes; a test reaching the live lane could kill the
 operator's Chrome).
