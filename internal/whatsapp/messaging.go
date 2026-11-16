@@ -78,6 +78,8 @@ func (c *Client) SendText(recipient, text, replyToMessageID string) (*SendMessag
 		return &SendMessageResult{Success: false, Message: err.Error()}, err
 	}
 
+	c.persistOwnSend(resp.ID, jid.String(), text, "", "", replyToMessageID, resp.Timestamp)
+
 	return &SendMessageResult{
 		Success:   true,
 		Message:   fmt.Sprintf("sent to %s", recipient),
@@ -232,9 +234,20 @@ func (c *Client) SendMedia(recipient, path, caption, replyToMessageID string) (*
 		Timestamp: resp.Timestamp.Format("2006-01-02T15:04:05Z07:00"),
 	}
 
+	// Self-persist the media row. Audio captions ride their own follow-up
+	// text message, so the audio row itself carries no content.
+	mediaContent := caption
+	if followUpCaption != "" {
+		mediaContent = ""
+	}
+	c.persistOwnSend(resp.ID, jid.String(), mediaContent, strings.ToLower(string(mediaType)), up.URL, replyToMessageID, resp.Timestamp)
+
 	if followUpCaption != "" {
 		txt := &waE2E.Message{Conversation: protoString(followUpCaption)}
 		cresp, cerr := c.sendMessageIdempotent(context.Background(), jid, txt)
+		if cerr == nil {
+			c.persistOwnSend(cresp.ID, jid.String(), followUpCaption, "", "", "", cresp.Timestamp)
+		}
 		return completeMediaCaption(result, recipient, cresp, cerr)
 	}
 
@@ -723,6 +736,36 @@ func parseRecipient(recipient string) (types.JID, error) {
 		return types.ParseJID(recipient)
 	}
 	return types.JID{User: recipient, Server: "s.whatsapp.net"}, nil
+}
+
+// persistOwnSend writes the row for a message this client just sent, so
+// our own sends exist in the store (quote lookups on our own receipts,
+// round verification, local greppability). Best-effort by design: a
+// store failure never fails a send WhatsApp already accepted. Idempotent
+// on the (id, chat_jid) primary key — the retry path reuses ids.
+func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID string, ts time.Time) {
+	if id == "" || chatJID == "" || c.Store == nil {
+		return
+	}
+	sender := ""
+	if c.WA != nil && c.WA.Store != nil && c.WA.Store.ID != nil {
+		sender = c.WA.Store.ID.User
+	}
+	senderName := c.Store.ResolveSenderName(sender)
+	if _, err := c.Store.Messages.Exec(`INSERT INTO messages
+		(id, chat_jid, sender, sender_name, content, timestamp, is_from_me, media_type, url, reply_to_id, is_forwarded)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0)
+		ON CONFLICT(id, chat_jid) DO UPDATE SET
+			timestamp = excluded.timestamp,
+			content = CASE WHEN excluded.content != '' THEN excluded.content ELSE messages.content END,
+			media_type = CASE WHEN excluded.media_type IS NOT NULL AND excluded.media_type != '' THEN excluded.media_type ELSE messages.media_type END,
+			url = CASE WHEN excluded.url != '' THEN excluded.url ELSE messages.url END,
+			reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE messages.reply_to_id END`,
+		id, chatJID, sender, senderName, content, ts, mediaType, url, replyToID); err != nil {
+		if c.Logger != nil {
+			c.Logger.Warn("self-persist failed for sent message", "id", id, "chat_jid", chatJID, "err", err)
+		}
+	}
 }
 
 // buildQuotedMessage fetches the message being replied to and constructs a ContextInfo.
