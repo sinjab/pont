@@ -748,6 +748,18 @@ func (c *Client) buildQuotedMessage(messageID, chatJID string) (*waE2E.ContextIn
 		if resolved != "" {
 			participantJID = resolved
 		}
+	} else {
+		// 1:1 chat: WhatsApp needs ContextInfo.Participant set to the
+		// quoted message's sender for the quote to render as a reply.
+		// For our own messages that is the client's own JID; for the
+		// counterparty's messages it is the chat JID itself.
+		if isFromMe {
+			if c.WA != nil && c.WA.Store != nil && c.WA.Store.ID != nil {
+				participantJID = c.WA.Store.ID.User + "@s.whatsapp.net"
+			}
+		} else {
+			participantJID = chatJID
+		}
 	}
 
 	quotedMsg := &waE2E.Message{}
