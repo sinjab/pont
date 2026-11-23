@@ -62,6 +62,23 @@ func extractTextContent(m *waE2E.Message) string {
 		return "🔧 System Message"
 	}
 
+	// Media captions (client notes Nov 23 2026: an alssehafi notes
+	// batch arrived as image+caption and the caption — the entire
+	// message text — ingested as content='', invisible to every
+	// read/search lane until the operator pasted it by hand). A media
+	// message's caption IS its text: fall back to it for every media
+	// wrapper that carries one, so rereads and search see captioned
+	// media the way the phone shows them.
+	if c := m.GetImageMessage(); c != nil && c.GetCaption() != "" {
+		return c.GetCaption()
+	}
+	if v := m.GetVideoMessage(); v != nil && v.GetCaption() != "" {
+		return v.GetCaption()
+	}
+	if d := m.GetDocumentMessage(); d != nil && d.GetCaption() != "" {
+		return d.GetCaption()
+	}
+
 	return ""
 }
 
