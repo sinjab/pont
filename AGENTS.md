@@ -121,7 +121,10 @@ All timestamps ISO8601 UTC, stored/emitted; teams table renders may convert via 
   ingest, watch output), not just the helper. The watch-envelope
   golden builds its struct by hand — field-presence changes from
   `DescribeMessage` slip past it.
-- Downstream consumers (pont-gateway, autoreply lanes) do NOT
-  automatically inherit extractor changes: verify what each actually
-  runs (the gateway imports whatsmeow directly and its normalizer
-  drops message bodies) before assuming propagation.
+- Downstream consumers do NOT automatically inherit extractor
+  changes. VERIFIED Nov 23 2026: pont-gateway does NOT import this
+  library — its Real engine drives the pont CLI as a SUBPROCESS
+  (exec.Command + PONT_DATA_DIR), and an embedded whatsmeow engine
+  exists as an alternative that normalizes events WITHOUT message
+  bodies. Propagation to the gateway = rebuild its image with the new
+  pont binary; its store is separate from the CLI's.
