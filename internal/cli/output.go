@@ -477,9 +477,14 @@ func formatValue(v reflect.Value, cfg valueFormatterConfig) string {
 		if t == "" {
 			return cfg.EmptyValue
 		}
-		// Truncate if configured
-		if cfg.MaxLength > 0 && len(t) > cfg.MaxLength {
-			return t[:cfg.MaxLength-3] + "..."
+		// Truncate if configured — by RUNES, never bytes: byte
+		// slicing splits multi-byte scripts mid-rune and ships
+		// invalid UTF-8 to the terminal (proven Nov 23 2026 on a
+		// 61-byte Arabic caption cut at 47 bytes).
+		if cfg.MaxLength > 0 {
+			if r := []rune(t); len(r) > cfg.MaxLength {
+				return string(r[:cfg.MaxLength-3]) + "..."
+			}
 		}
 		return t
 	case nil:
