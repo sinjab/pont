@@ -134,13 +134,13 @@ func baselineSchema(db execer) error {
 	}
 
 	if _, err := db.Exec(`CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-		INSERT INTO messages_fts(messages_fts, rowid) VALUES('delete', old.rowid);
+		INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);
 	END;`); err != nil {
 		return err
 	}
 
 	if _, err := db.Exec(`CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
-		INSERT INTO messages_fts(messages_fts, rowid) VALUES('delete', old.rowid);
+		INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);
 		INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
 	END;`); err != nil {
 		return err

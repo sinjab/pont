@@ -161,6 +161,36 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		version: 8,
+		name:    "FTS delete triggers carry old content (stale-term fix + index rebuild)",
+		fn: func(db execer) error {
+			// The messages_au / messages_ad triggers issued the FTS5
+			// external-content 'delete' command WITHOUT content, which
+			// deletes an EMPTY document — previously indexed terms
+			// survived every content update/delete, so search kept
+			// matching stale text (red-first proven Nov 23 2026,
+			// caption consult R1: in-memory probe + fts_trigger_test).
+			// Rebuild the index so already-accumulated stale terms die.
+			for _, stmt := range []string{
+				`DROP TRIGGER IF EXISTS messages_au`,
+				`DROP TRIGGER IF EXISTS messages_ad`,
+				`CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+					INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+				END;`,
+				`CREATE TRIGGER messages_au AFTER UPDATE ON messages BEGIN
+					INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+					INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+				END;`,
+				`INSERT INTO messages_fts(messages_fts) VALUES('rebuild')`,
+			} {
+				if _, err := db.Exec(stmt); err != nil {
+					return fmt.Errorf("v8 fts trigger fix: %w", err)
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // migrateDB applies pending migrations, each in its own transaction with
