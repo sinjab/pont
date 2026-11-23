@@ -32,7 +32,7 @@ internal/
 ├── store/                          # SQLite + FTS5 database, models (Chat, Message, Contact)
 └── whatsapp/                       # WhatsApp client (connection, sync, messaging, media)
 
-meta/                               # FB/IG sibling module (binary: dist/metactl)
+meta/                               # FB/IG sibling module (binary: dist/pont-meta)
 teams/                              # Teams sibling module (binary: dist/teamsctl, CGO-free)
 ```
 
@@ -57,7 +57,7 @@ func runChats(cmd *cobra.Command, args []string) error {
 // With WhatsApp connection (send, sync)
 func runSend(cmd *cobra.Command, args []string) error {
     return WithConnection(func(db *store.DB, client *whatsapp.Client) error {
-        result, err := client.SendTextMessage(jid, message)
+        result, err := client.SendText(recipient, text, replyToMessageID)
         if err != nil {
             return err
         }
@@ -96,4 +96,32 @@ operator's Chrome).
 ### Data Units
 
 Invalid `--tz`/`--since` values are usage errors: exit 2 (0 ok, 1 runtime).
-All timestamps ISO8601 UTC, stored/emitted; teams table renders may convert via `--tz` (raw `--json` fields and cached indexes stay UTC — do not "fix" the zone render back to hardcoded UTC). JIDs: `phone@s.whatsapp.net` (individual), `id@g.us` (group).
+All timestamps ISO8601 UTC, stored/emitted; teams table renders may convert via `--tz` (raw `--json` fields and cached indexes stay UTC — do not "fix" the zone render back to hardcoded UTC). JIDs: `phone@s.whatsapp.net` (individual), `digits@lid` (privacy LID — messages often live HERE not on the phone JID), `id@g.us` (group).
+
+## Message content & ingest invariants (Nov 23 2026, caption consult R1)
+
+- `messages.content` carries BOTH plain text AND image/video/document
+  captions. There is no caption column. `media_type` is the ONLY
+  classification axis — never infer media identity from content
+  emptiness, and never branch on `content == ""` to detect media.
+- `extractTextContent` (internal/whatsapp/helpers.go) is the single
+  text extractor; it feeds live ingest, history sync,
+  `DescribeMessage` (watch) and reply snapshots — any change shows up
+  on all four. Review those paths together.
+- Envelope wrappers (document-with-caption, ephemeral, view-once
+  v1/v2/v2ext, edited) are unwrapped by `unwrapMessage` inside every
+  extractor. Live events arrive already unwrapped by whatsmeow;
+  history-sync payloads do NOT.
+- `pont backfill` is a fetch-OLDER lane: it anchors BEFORE the chat's
+  OLDEST stored row (`OldestMessageForChat`, ORDER BY timestamp ASC
+  LIMIT 1). It cannot re-ingest recent gaps — those heal only when a
+  fresh sync re-delivers the message (the upsert fills content and
+  the FTS v8 triggers retire the old terms).
+- Ingest fixes need one test through the real call site (history
+  ingest, watch output), not just the helper. The watch-envelope
+  golden builds its struct by hand — field-presence changes from
+  `DescribeMessage` slip past it.
+- Downstream consumers (pont-gateway, autoreply lanes) do NOT
+  automatically inherit extractor changes: verify what each actually
+  runs (the gateway imports whatsmeow directly and its normalizer
+  drops message bodies) before assuming propagation.
