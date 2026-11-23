@@ -806,11 +806,7 @@ func (c *Client) buildQuotedMessage(messageID, chatJID string) (*waE2E.ContextIn
 	}
 
 	quotedMsg := &waE2E.Message{}
-	if mediaType != nil && *mediaType != "" {
-		quotedMsg.Conversation = protoString(getMediaEmoji(*mediaType))
-	} else {
-		quotedMsg.Conversation = protoString(content)
-	}
+	quotedMsg.Conversation = protoString(quotedPreviewText(derefString(mediaType), content))
 
 	ctx := &waE2E.ContextInfo{
 		StanzaID:      protoString(messageID),
@@ -886,6 +882,28 @@ func (c *Client) resolveParticipantJIDForGroup(sender, groupJID string) string {
 	}
 
 	return result
+}
+
+// quotedPreviewText renders the quoted-message preview for an outgoing
+// reply: captioned media keeps its caption (the emoji alone loses the
+// message's text — caption consult R1, codex), caption-less media gets
+// the emoji placeholder, text passes through.
+func quotedPreviewText(mediaType, content string) string {
+	switch {
+	case mediaType != "" && content != "":
+		return getMediaEmoji(mediaType) + " " + content
+	case mediaType != "":
+		return getMediaEmoji(mediaType)
+	default:
+		return content
+	}
+}
+
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // getMediaEmoji returns an emoji representation for media types.
