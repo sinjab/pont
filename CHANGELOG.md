@@ -117,8 +117,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-zero.
 - **CI:** `make test` now runs the teams sibling tests too.
 
-### Added
-
 - **`teams/` sibling module (binary `teamsctl`, provisional name) —
   Microsoft Teams personal chats with full command parity to the
   unofficial teams-cli fork** (integration branch `e08b507`). Own
@@ -140,6 +138,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the redacted live fixtures, round-trip-proven key-by-key in
   tests. Build/test: `make build-teams` / `make test-teams` (phase 1
   — build + unit tests only; live smoke is phase 2, operator-gated).
+
+### Fixed
+
+- **Media captions now extract as message content.** Incoming
+  captioned image/video/document messages store their caption in
+  `content` (searchable, visible in `messages`/`context`/`export`,
+  carried on watch event descriptions, quoted-reply snapshots and
+  forwards). Proven Nov 23 2026: a client notes batch arrived as
+  image+caption and the caption was invisible to every read lane.
+  Upgrading does NOT reconstruct text on rows saved before the fix —
+  those heal only if the message is re-delivered by a fresh sync.
+- **Envelope wrappers are unwrapped in every extractor.** History-sync
+  payloads and quoted snapshots can arrive still wrapped
+  (document-with-caption, ephemeral, view-once v1/v2/v2ext, edited);
+  wrapped messages previously produced empty text AND empty media
+  type, so history ingest skipped them entirely.
+- **FTS delete triggers carry old content (store migration v8).** The
+  update/delete triggers issued the FTS5 external-content 'delete'
+  command without content, so indexed terms survived every content
+  change — search kept matching stale text. v8 rebuilds the index.
+- **Human-format truncation is rune-safe.** `--format human` truncated
+  strings by bytes, splitting multi-byte scripts mid-rune into invalid
+  UTF-8 (an Arabic caption cut at 47 bytes).
+- **Outgoing reply previews keep media captions.** Quoting a captioned
+  media message previously replaced its text with an emoji placeholder.
+- **Sent messages self-persist** (d45aa17) and **1:1 reply quotes set
+  `ContextInfo.Participant`** (b74daa6).
 
 ## [2.5.0] - 2026-10-25
 
