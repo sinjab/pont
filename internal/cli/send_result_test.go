@@ -45,14 +45,19 @@ func (f *fakeMessageSender) RevokeMessage(string, string) (*whatsapp.SendMessage
 	return f.result, f.err
 }
 
+func (f *fakeMessageSender) PinMessage(string, string, bool) (*whatsapp.SendMessageResult, error) {
+	f.called = "pin"
+	return f.result, f.err
+}
+
 // Run the actual command/receipt path with a fake sender. No authentication or
 // network is possible, and all configuration points at a temporary directory.
 func runReceiptCommand(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	resetFlagGlobals()
 	sendFile, sendCaption, sendReplyTo = "", "", ""
-	forwardFrom, reactChat, deleteChat = "", "", ""
-	reactRemove = false
+	forwardFrom, reactChat, deleteChat, pinChat = "", "", "", ""
+	reactRemove, pinRemove = false, false
 	var resetChanged func(*cobra.Command)
 	resetChanged = func(cmd *cobra.Command) {
 		cmd.Flags().VisitAll(func(flag *pflag.Flag) { flag.Changed = false })
@@ -96,6 +101,8 @@ func TestReceiptCommandsExitStatus(t *testing.T) {
 		{"react", "react", []string{"react", "ORIGINAL", "thumbsup", "--chat", fixtureChatNamed}},
 		{"unreact", "react", []string{"react", "ORIGINAL", "--remove", "--chat", fixtureChatNamed}},
 		{"delete", "delete", []string{"delete", "ORIGINAL", "--chat", fixtureChatNamed}},
+		{"pin", "pin", []string{"pin", "ORIGINAL", "--chat", fixtureChatNamed}},
+		{"unpin", "pin", []string{"pin", "ORIGINAL", "--remove", "--chat", fixtureChatNamed}},
 	}
 	results := []struct {
 		name   string

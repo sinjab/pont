@@ -555,6 +555,77 @@ func (c *Client) RevokeMessage(chatJID, messageID string) (*SendMessageResult, e
 	}, nil
 }
 
+// PinMessage pins (or unpins, when unpin is true) a message in a chat for
+// everyone via the top-level PinInChatMessage protocol payload; whatsmeow's
+// send path maps it to the wire's edit=2 attribute (getEditAttribute). Pin
+// duration is server-defaulted: the PinInChatMessage proto carries only
+// Key/Type/SenderTimestampMS, no duration field. whatsmeow has no BuildPin
+// helper, so the payload is assembled here following BuildReaction's
+// canonical shape (BuildMessageKey + SenderTimestampMS) for upstream parity.
+func (c *Client) PinMessage(chatJID, messageID string, unpin bool) (*SendMessageResult, error) {
+	if !c.WA.IsConnected() {
+		return &SendMessageResult{Success: false, Message: "not connected"}, fmt.Errorf("not connected")
+	}
+
+	jid, err := parseRecipient(chatJID)
+	if err != nil {
+		return &SendMessageResult{Success: false, Message: "invalid chat JID"}, err
+	}
+
+	// Same canonical sender semantics as reactions: empty JID = our own
+	// message (FromMe=true); the original author's JID = someone else's
+	// (FromMe=false, Participant set by BuildMessageKey for groups only).
+	// A row absent from the store (CLI-sent, un-persisted) defaults to our
+	// own, same fallback as revoke.
+	var sender string
+	var isFromMe bool
+	row := c.Store.Messages.QueryRow(`SELECT sender, is_from_me FROM messages WHERE id = ? AND chat_jid = ?`, messageID, chatJID)
+	if err := row.Scan(&sender, &isFromMe); err != nil {
+		isFromMe = true
+	}
+
+	var senderJID types.JID
+	if !isFromMe {
+		if strings.HasSuffix(chatJID, "@g.us") {
+			// Store's sender column holds bare LID digits for group senders.
+			senderJID = types.NewJID(sender, types.HiddenUserServer)
+		} else {
+			senderJID = jid // the 1:1 peer
+		}
+	}
+
+	pinType := waE2E.PinInChatMessage_PIN_FOR_ALL
+	if unpin {
+		pinType = waE2E.PinInChatMessage_UNPIN_FOR_ALL
+	}
+
+	msg := &waE2E.Message{
+		PinInChatMessage: &waE2E.PinInChatMessage{
+			Key:               c.WA.BuildMessageKey(jid, senderJID, messageID),
+			Type:              pinType.Enum(),
+			SenderTimestampMS: protoInt64(time.Now().UnixMilli()),
+		},
+	}
+
+	resp, err := c.sendMessageIdempotent(context.Background(), jid, msg)
+	if err != nil {
+		return &SendMessageResult{Success: false, Message: err.Error()}, err
+	}
+
+	action := "pinned"
+	if unpin {
+		action = "unpinned"
+	}
+
+	return &SendMessageResult{
+		Success:   true,
+		Message:   fmt.Sprintf("%s message %s", action, messageID),
+		MessageID: resp.ID,
+		ChatJID:   jid.String(),
+		Timestamp: resp.Timestamp.Format("2006-01-02T15:04:05Z07:00"),
+	}, nil
+}
+
 // DownloadMedia looks up media from DB and downloads via whatsmeow.
 func (c *Client) DownloadMedia(messageID, chatJID string) (*DownloadMediaResult, error) {
 	var mediaType, filename, url string

@@ -16,6 +16,7 @@ type messageSender interface {
 	ForwardMessage(string, string, string) (*whatsapp.SendMessageResult, error)
 	SendReaction(string, string, string, bool) (*whatsapp.SendMessageResult, error)
 	RevokeMessage(string, string) (*whatsapp.SendMessageResult, error)
+	PinMessage(string, string, bool) (*whatsapp.SendMessageResult, error)
 }
 
 var withMessageSender = func(fn func(messageSender) error) error {

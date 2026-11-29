@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`pin` command** — `pont pin <msg-id> --chat <jid>` pins a message
+  for everyone (`--remove` unpins). Sends the top-level
+  `PinInChatMessage` protocol payload (PIN_FOR_ALL/UNPIN_FOR_ALL,
+  key via canonical BuildMessageKey semantics, SenderTimestampMS),
+  which whatsmeow's send path maps to the wire's edit=2 attribute.
+  Sender resolution mirrors reactions: store sender lookup, empty
+  JID → own message (FromMe), bare group LID digits → HiddenUserServer
+  JID (Participant), absent row → own-message fallback (same as
+  revoke). Pin duration is server-defaulted — the proto carries no
+  duration field. Receipts: live pin of the Anas contract in the
+  witness group, Nov 29 2026.
 - **teamsctl: `messages --since <epoch-ms>`** — first-ingest history
   flood guard. Only messages whose `originalarrivaltime` >= the epoch
   are emitted (boundary INCLUSIVE; both the table and `--json`; absent/
