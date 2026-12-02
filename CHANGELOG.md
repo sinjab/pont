@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.4] - 2026-12-02
+
+### Fixed
+
+Follow-ups to 2.6.3 from a three-lane code review of the forward fix.
+
+- **Forwarding a message this client had sent or forwarded no longer fails
+  with "message not found".** Rows `persistOwnSend` writes leave
+  `content` and `file_length` NULL for text sends; loading one as a forward
+  source scanned `file_length` into a `uint64` and crashed on the NULL.
+  Every nullable column is now coalesced (`loadForwardSource`).
+- **Sends and forwards to a chat not yet in `chats` now persist.**
+  `messages.chat_jid` references `chats(jid)` and the store opens with
+  foreign keys on; `persistOwnSend` never created the chat, so a first-time
+  recipient — or a phone JID whose thread is stored under `@lid` — failed
+  the INSERT, logged a warning, and the CLI still reported success with no
+  row. The chat is now upserted first, as ingest does; this also refreshes
+  `chats.last_message_time` on own sends.
+- **Own media sends persist the canonical media type.** `SendMedia` stored
+  whatsmeow's encryption key string (`"whatsapp image keys"`) instead of
+  `image`; readers comparing against the canonical vocabulary mislabelled
+  them. `canonicalMediaType` maps the four known types; unknown values pass
+  through. Existing rows are not rewritten.
+- **Forwarded media keeps its full reference.** The forwarded row now
+  stores key, hashes, direct path, filename and length, so it is
+  downloadable and can be forwarded again without waiting for a sync.
+
+### Tests
+
+`ForwardMessage` is exercised at its call site through two new test seams
+(`Client.sendMessage`, `Client.isConnectedFn`; nil in production): text and
+media forwards, the chained-forward round trip, refusals and send failure
+persisting nothing. Previously no test reached it.
+
 ## [2.6.3] - 2026-12-02
 
 ### Fixed

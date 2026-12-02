@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	version = "2.6.3-sinjab"
+	version = "2.6.4-sinjab"
 
 	// Global flags
 	formatFlag   string
