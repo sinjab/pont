@@ -49,7 +49,6 @@ func sinceApp(t *testing.T) *App {
 }
 
 var sinceKeptIDs = []string{"1784297141615", "1784296694406", "1784296455705", "1784295142543"}
-var sinceDroppedIDs = []string{"1784294981086", "1784292322912"}
 
 // Table path: pre-epoch rows disappear, boundary row stays, at-or-after
 // rows stay.

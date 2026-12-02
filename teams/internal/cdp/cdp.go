@@ -87,7 +87,7 @@ func debugPortAlive(ctx context.Context, port int) bool {
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode == http.StatusOK
 }
 
@@ -252,7 +252,7 @@ func listTargets(ctx context.Context, port int) ([]DevTools, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var targets []DevTools
 	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
 		return nil, err

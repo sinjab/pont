@@ -62,6 +62,10 @@ var (
 	urlRe    = regexp.MustCompile(`https?://[A-Za-z0-9.-]+`)
 )
 
+func isHexDigit(c byte) bool {
+	return (c >= '1' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
 func containsRealValue(s string) (string, bool) {
 	for _, re := range realValues {
 		if re.MatchString(s) {
@@ -88,8 +92,7 @@ func syntheticGUID(guid string) bool {
 			return false
 		}
 		first := group[0]
-		if !(first == '0' || (first >= '1' && first <= '9') ||
-			(first >= 'a' && first <= 'f') || (first >= 'A' && first <= 'F')) {
+		if first != '0' && !isHexDigit(first) {
 			return false
 		}
 		for i := 1; i < len(group); i++ {

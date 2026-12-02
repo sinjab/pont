@@ -49,7 +49,7 @@ func doHTTP(ctx context.Context, hc *http.Client, method, url string, body []byt
 		return nil, err
 	}
 	raw, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if err != nil {
 		return nil, err
 	}

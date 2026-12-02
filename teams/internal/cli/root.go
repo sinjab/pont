@@ -273,7 +273,7 @@ func (a *App) resolveSendContent(message string, hasMessage bool, htmlOpt, htmlF
 	}
 	if len(sources) > 1 {
 		return "", false, fmt.Errorf(
-			"Use only one of <message>, --html, --html-file (got %s).",
+			"use only one of <message>, --html, --html-file (got %s)",
 			strings.Join(sources, ", "))
 	}
 	if htmlFile != "" {
@@ -294,7 +294,7 @@ func (a *App) resolveSendContent(message string, hasMessage bool, htmlOpt, htmlF
 		return htmlOpt, true, nil
 	}
 	if !hasMessage {
-		return "", false, fmt.Errorf("Nothing to send: give <message>, --html or --html-file.")
+		return "", false, fmt.Errorf("nothing to send: give <message>, --html or --html-file")
 	}
 	return message, false, nil
 }

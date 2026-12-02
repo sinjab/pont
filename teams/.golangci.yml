@@ -1,0 +1,12 @@
+# teams module (Dec 2 2026, life process W2 dogfood): CLI/test writes to
+# stdout/stderr/httptest writers are not actionable errors — errcheck
+# noise that hid 20 real unchecked Close/Flock calls behind its 3-per-
+# kind cap. Scoped to this module; root has no config and 0 findings.
+version: "2"
+linters:
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintln
+        - fmt.Fprintf

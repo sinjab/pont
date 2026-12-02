@@ -94,7 +94,7 @@ func (a *App) fetchFluidContent(ctx context.Context, componentURL string) (strin
 	if relaunched && !launched {
 		defer cdp.KillChrome(a.Port, a.State.BrowserProfilePath())
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	timeout := 45 * time.Second
 	_ = conn.Navigate(ctx, config.TeamsURL)

@@ -3,7 +3,6 @@ package api
 
 import (
 	"encoding/json"
-	"math"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -26,8 +25,8 @@ func TestRandomClientMessageIDFitsInt64(t *testing.T) {
 		}
 		if n, err := strconv.ParseInt(v, 10, 64); err != nil {
 			t.Fatalf("id %q does not parse as int64: %v", v, err)
-		} else if n > math.MaxInt64 || n < 0 {
-			t.Fatalf("id %q overflows int64", v)
+		} else if n < 0 {
+			t.Fatalf("id %q is negative", v)
 		}
 		b := new(big.Int)
 		b.SetString(v, 10)

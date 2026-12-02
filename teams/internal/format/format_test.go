@@ -11,8 +11,6 @@ import (
 	"github.com/sinjab/pont/teams/internal/api"
 )
 
-func ptr[T any](v T) *T { return &v }
-
 func msg(mt, content string) *api.Message {
 	return &api.Message{Messagetype: mt, Content: content, ID: "1000"}
 }

@@ -583,22 +583,22 @@ func TestKillChromeRetainedPidKilledOnce(t *testing.T) {
 func TestPagelessHolderSignature(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"Browser":"Chrome/1415"}`)
+		_, _ = fmt.Fprint(w, `{"Browser":"Chrome/1415"}`)
 	})
 	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
 		// Page target GONE (the 24h corpse): only a background target.
-		fmt.Fprint(w, `[{"id":"b1","type":"browser","webSocketDebuggerUrl":"ws://127.0.0.1:1","url":""}]`)
+		_, _ = fmt.Fprint(w, `[{"id":"b1","type":"browser","webSocketDebuggerUrl":"ws://127.0.0.1:1","url":""}]`)
 	})
 	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"id":"b1","type":"browser","webSocketDebuggerUrl":"ws://127.0.0.1:1","url":""}]`)
+		_, _ = fmt.Fprint(w, `[{"id":"b1","type":"browser","webSocketDebuggerUrl":"ws://127.0.0.1:1","url":""}]`)
 	}))
 	dead.Close() // nothing listens anymore
 	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/json/list") {
-			fmt.Fprint(w, `[{"id":"p1","type":"page","webSocketDebuggerUrl":"ws://127.0.0.1:2","url":"about:blank"}]`)
+			_, _ = fmt.Fprint(w, `[{"id":"p1","type":"page","webSocketDebuggerUrl":"ws://127.0.0.1:2","url":"about:blank"}]`)
 			return
 		}
-		fmt.Fprint(w, `{"Browser":"Chrome/1415"}`)
+		_, _ = fmt.Fprint(w, `{"Browser":"Chrome/1415"}`)
 	}))
 	defer healthy.Close()
 

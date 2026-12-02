@@ -117,7 +117,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body []byte, extra
 	if err != nil {
 		return nil, RedactURLError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, RedactURLError(err)
@@ -218,7 +218,7 @@ func MediaGet(ctx context.Context, token, rawURL string) (*Response, error) {
 	if err != nil {
 		return nil, RedactURLError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, RedactURLError(err)
@@ -246,7 +246,7 @@ func PlainDownload(ctx context.Context, rawURL string) (*Response, error) {
 	if err != nil {
 		return nil, RedactURLError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, RedactURLError(err)

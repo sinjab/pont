@@ -137,7 +137,7 @@ func TestResolveSendContentLaws(t *testing.T) {
 		t.Error("message + --html must fail")
 	}
 	if _, _, err := app.resolveSendContent("", false, "", ""); err == nil ||
-		!strings.Contains(err.Error(), "Nothing to send") {
+		!strings.Contains(err.Error(), "nothing to send") {
 		t.Errorf("nothing must fail: %v", err)
 	}
 

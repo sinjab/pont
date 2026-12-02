@@ -542,7 +542,7 @@ func (a *App) cmdDM(ctx context.Context, args []string) error {
 		}
 		myMRI = ts.MyMRI()
 		if myMRI == "" {
-			return fmt.Errorf("could not determine your user ID. Run `teamsctl login`.")
+			return fmt.Errorf("could not determine your user ID; run `teamsctl login`")
 		}
 		if user == myMRI {
 			return fmt.Errorf("no self-chat exists (dm-to-self = 400 \"Expected two different MRIs\")")
@@ -830,7 +830,7 @@ func (a *App) cmdReact(ctx context.Context, args []string) error {
 	}
 	myMRI := ts.MyMRI()
 	if myMRI == "" {
-		return fmt.Errorf("could not determine your user ID. Run `teamsctl login`.")
+		return fmt.Errorf("could not determine your user ID; run `teamsctl login`")
 	}
 	// Paged lookup: targets older than the newest window must still be
 	// found (200/page × 5 pages).

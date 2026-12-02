@@ -146,7 +146,7 @@ func (h *CDPHarvester) Harvest(ctx context.Context, waitTimeout time.Duration) (
 		// We own the recovery replacement too.
 		defer cdp.KillChrome(h.Port, h.State.BrowserProfilePath())
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if err := conn.Navigate(ctx, config.TeamsURL); err != nil {
 		return nil, fmt.Errorf("navigate: %w", err)
@@ -384,7 +384,7 @@ func AcquireSharePointToken(ctx context.Context, state *config.State, port int, 
 	if relaunched && !launched {
 		defer cdp.KillChrome(port, state.BrowserProfilePath())
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if _, err := conn.Call(ctx, "Network.enable", map[string]interface{}{}); err != nil {
 		return "", err
