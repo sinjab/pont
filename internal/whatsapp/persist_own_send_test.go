@@ -146,3 +146,42 @@ func TestPersistOwnSendForwardUpsert(t *testing.T) {
 		t.Fatalf("true->false upsert: want count=1 is_forwarded=0, got count=%d is_forwarded=%d", n, forwarded)
 	}
 }
+
+// loadForwardSource reads the row a forward will re-send. Extracted from
+// ForwardMessage (consult 25072D24 §2.1, Dec 2 2026) so the exact SELECT a
+// chained forward runs is testable without a live client — the scan is
+// where self-persisted rows crashed.
+func TestLoadForwardSourceSelfPersistedRow(t *testing.T) {
+	c, chatJID := newPersistTestClient(t)
+	ts := time.Date(2026, 12, 2, 10, 41, 12, 0, time.UTC)
+	c.persistOwnSend("fwd-src-1", chatJID, "pont-gateway live — send #4", "", "", "", ts, false)
+
+	src, err := loadForwardSource(c.Store, "fwd-src-1", chatJID)
+	if err != nil {
+		t.Fatalf("a row this process persisted must be forwardable as a source; got: %v", err)
+	}
+	if src.content != "pont-gateway live — send #4" {
+		t.Fatalf("content: got %q", src.content)
+	}
+	if src.mediaType != "" || src.url != "" {
+		t.Fatalf("text row must load as text: mediaType=%q url=%q", src.mediaType, src.url)
+	}
+}
+
+// The pure-media shape: content NULL (not ”) must not crash the scan.
+func TestLoadForwardSourceNullContent(t *testing.T) {
+	c, chatJID := newPersistTestClient(t)
+	if _, err := c.Store.Messages.Exec(`INSERT INTO messages
+		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, url, file_length)
+		VALUES (?, ?, '', NULL, ?, 1, 'image', 'https://mmg.example/x', NULL)`,
+		"fwd-src-2", chatJID, "2026-12-02 10:41:12+04:00"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	src, err := loadForwardSource(c.Store, "fwd-src-2", chatJID)
+	if err != nil {
+		t.Fatalf("NULL content/file_length must load cleanly: %v", err)
+	}
+	if src.content != "" || src.mediaType != "image" || src.fileLength != 0 {
+		t.Fatalf("got content=%q mediaType=%q fileLength=%d", src.content, src.mediaType, src.fileLength)
+	}
+}

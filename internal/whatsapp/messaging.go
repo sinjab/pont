@@ -21,6 +21,8 @@ import (
 	waCommon "go.mau.fi/whatsmeow/proto/waCommon"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+
+	"github.com/sinjab/pont/internal/store"
 )
 
 // SendMessageResult represents the result of sending a WhatsApp message.
@@ -273,6 +275,37 @@ func completeMediaCaption(result *SendMessageResult, recipient string, resp what
 }
 
 // ForwardMessage forwards a message to a recipient.
+// forwardSource is the row a forward re-sends. Every nullable column is
+// coalesced: rows this process persists (persistOwnSend) leave
+// content/file_length/media metadata NULL for text sends, and scanning SQL
+// NULL into a uint64/string fails — which ForwardMessage used to misreport
+// as "message not found" (consult 25072D24 §2.1, Dec 2 2026: forwarding
+// any self-persisted row crashed).
+type forwardSource struct {
+	content, mediaType, filename, url, directPath string
+	mediaKey, fileSHA256, fileEncSHA256           []byte
+	fileLength                                    uint64
+	mediaKeyTimestamp                             int64
+}
+
+// loadForwardSource reads the source row for a forward. Extracted from
+// ForwardMessage so the exact SELECT a chained forward runs is testable
+// without a live client.
+func loadForwardSource(db *store.DB, messageID, fromChatJID string) (*forwardSource, error) {
+	var src forwardSource
+	row := db.Messages.QueryRow(`
+		SELECT COALESCE(content, ''), COALESCE(media_type, ''), COALESCE(filename, ''), COALESCE(url, ''),
+		       COALESCE(direct_path, ''), COALESCE(media_key_timestamp, 0),
+		       media_key, file_sha256, file_enc_sha256, COALESCE(file_length, 0)
+		FROM messages WHERE id = ? AND chat_jid = ?
+	`, messageID, fromChatJID)
+	if err := row.Scan(&src.content, &src.mediaType, &src.filename, &src.url, &src.directPath, &src.mediaKeyTimestamp,
+		&src.mediaKey, &src.fileSHA256, &src.fileEncSHA256, &src.fileLength); err != nil {
+		return nil, err
+	}
+	return &src, nil
+}
+
 func (c *Client) ForwardMessage(recipient, messageID, fromChatJID string) (*SendMessageResult, error) {
 	if !c.WA.IsConnected() {
 		return &SendMessageResult{Success: false, Message: "not connected"}, fmt.Errorf("not connected")
@@ -284,19 +317,12 @@ func (c *Client) ForwardMessage(recipient, messageID, fromChatJID string) (*Send
 	}
 
 	// Query original message content + media metadata.
-	var content, mediaType, filename, url, directPath string
-	var mediaKey, fileSHA256, fileEncSHA256 []byte
-	var fileLength uint64
-	var mediaKeyTimestamp int64
-	row := c.Store.Messages.QueryRow(`
-		SELECT content, COALESCE(media_type, ''), COALESCE(filename, ''), COALESCE(url, ''),
-		       COALESCE(direct_path, ''), COALESCE(media_key_timestamp, 0),
-		       media_key, file_sha256, file_enc_sha256, file_length
-		FROM messages WHERE id = ? AND chat_jid = ?
-	`, messageID, fromChatJID)
-	if err := row.Scan(&content, &mediaType, &filename, &url, &directPath, &mediaKeyTimestamp, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength); err != nil {
+	src, err := loadForwardSource(c.Store, messageID, fromChatJID)
+	if err != nil {
 		return &SendMessageResult{Success: false, Message: "message not found"}, err
 	}
+	content, mediaType, filename, url, directPath := src.content, src.mediaType, src.filename, src.url, src.directPath
+	mediaKey, fileSHA256, fileEncSHA256, fileLength, mediaKeyTimestamp := src.mediaKey, src.fileSHA256, src.fileEncSHA256, src.fileLength, src.mediaKeyTimestamp
 
 	// Media forward (v2.4.3): reference-forward the ORIGINAL media — the
 	// stored url, TRUE direct-path (migration v5), media key and hashes
