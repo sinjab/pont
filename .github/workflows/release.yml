@@ -2,6 +2,12 @@ name: Release
 
 on:
   workflow_dispatch:
+  # process consult W2 (life repo, Dec 2 2026): CI OWNS the publish. A tag
+  # is pushed only by life bin/release-gate.py (exact-sha green + can-release
+  # 0), and THIS workflow then builds, releases, and bumps the Homebrew tap
+  # — no hand path remains between a green commit and the tap.
+  push:
+    tags: ['v*.*.*']
 
 jobs:
   # Gate (consult 25072D24 §7.1, Dec 2 2026): a dispatch must never publish
@@ -28,6 +34,19 @@ jobs:
         with:
           version: latest
           args: --timeout 5m
+      # release == can-release (process consult W2, F1C0A982 §2): `make
+      # can-release` lints the sibling modules too; verify must not be a
+      # weaker recipe than the gate that admits the tag.
+      - uses: golangci/golangci-lint-action@v9.2.0
+        with:
+          version: latest
+          args: --timeout 5m
+          working-directory: teams
+      - uses: golangci/golangci-lint-action@v9.2.0
+        with:
+          version: latest
+          args: --timeout 5m
+          working-directory: meta
 
       - name: Verify (vet + every module's tests)
         run: make vet test
@@ -149,3 +168,33 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # CI OWNS the tap (process consult W2): the Homebrew bump is the last job
+  # of the same run that verified the tagged sha. Needs a fine-grained PAT
+  # with Contents:write on sinjab/homebrew-tap, stored as TAP_TOKEN.
+  tap:
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tap
+        uses: actions/checkout@v6
+        with:
+          repository: sinjab/homebrew-tap
+          token: ${{ secrets.TAP_TOKEN }}
+          path: tap
+
+      - name: Bump formula
+        working-directory: tap
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          TARBALL="https://github.com/sinjab/pont/archive/refs/tags/v${VERSION}.tar.gz"
+          SHA256="$(curl -fsSL "$TARBALL" | sha256sum | cut -d' ' -f1)"
+          [ ${#SHA256} -eq 64 ] || { echo "bad sha256: $SHA256"; exit 1; }
+          F="Formula/pont.rb"
+          sed -i -E "s#(archive/refs/tags/)v[^\"]+\.tar\.gz#\1v${VERSION}.tar.gz#" "$F"
+          sed -i -E "s#(sha256 \")[0-9a-f]{64}(\")#\1${SHA256}\2#" "$F"
+          grep -q "v${VERSION}.tar.gz" "$F" && grep -q "$SHA256" "$F"
+          git config user.name "pont release bot"
+          git config user.email "release@sinjab.github"
+          git commit -am "pont ${VERSION}: release-gate (tag v${VERSION})"
+          git push
