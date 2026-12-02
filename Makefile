@@ -29,10 +29,17 @@ deps: ## Sync dependencies
 
 ##@ Testing/Linting
 
-can-release: lint test ## Run all CI checks (lint + test)
+can-release: lint vet test ## Run all CI checks (lint + vet + every module's tests)
 
-lint: ## Run golangci-lint
+lint: ## golangci-lint — core, then the sibling modules (consult 25072D24 §6.5: sibling lint debt was invisible)
 	golangci-lint run
+	cd teams && golangci-lint run
+	cd meta && golangci-lint run
+
+vet: ## go vet across every module
+	go vet -tags sqlite_fts5 ./...
+	cd teams && go vet ./...
+	cd meta && go vet ./...
 
 fmt: ## Format code
 	go fmt ./...
