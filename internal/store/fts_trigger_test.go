@@ -56,7 +56,7 @@ func ftsMatches(t *testing.T, db *DB, term string) bool {
 	if err != nil {
 		t.Fatalf("fts query %q: %v", term, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var n int
 	if rows.Next() {
 		if err := rows.Scan(&n); err != nil {

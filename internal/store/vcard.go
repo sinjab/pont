@@ -31,12 +31,11 @@ func ParseVCardPhones(vcard string) []string {
 		if !strings.EqualFold(head, "TEL") {
 			continue
 		}
-		value := line
-		if i := strings.LastIndex(line, ":"); i >= 0 {
-			value = line[i+1:]
-		} else {
+		i := strings.LastIndex(line, ":")
+		if i < 0 {
 			continue // malformed entry without a value colon
 		}
+		value := line[i+1:]
 		value = strings.TrimSpace(value)
 		if value == "" || seen[value] {
 			continue

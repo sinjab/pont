@@ -93,10 +93,13 @@ func debugPortAlive(ctx context.Context, port int) bool {
 
 // Spawn seams (swapped in unit tests — tests never exercise the live
 // spawn lanes). spawnDirect starts the browser binary; spawnOpen
-// rides LaunchServices (`open -na`).
+// rides LaunchServices (`open -na`). chromeBin is the direct-lane
+// binary path; tests point it at any on-disk file so the lane choice
+// under test is the code's, not the host's.
 var (
 	spawnDirect = func(cmd *exec.Cmd) error { return startReaped(cmd) }
 	spawnOpen   = func(args []string) error { return exec.Command("open", args...).Run() }
+	chromeBin   = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 )
 
 // launchedPid retains the PID of the most recent Chrome this process
@@ -129,7 +132,7 @@ func LaunchChrome(port int, profileDir string, headless bool) error {
 	// IGNORED (proven live Nov 10 2026: attach refused while the main
 	// Chrome ran). The binary path with its own user-data-dir always
 	// starts a separate instance.
-	bin := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	bin := chromeBin
 	if _, err := os.Stat(bin); err != nil {
 		// Fall back to the open lane only if the binary moved.
 		args := []string{

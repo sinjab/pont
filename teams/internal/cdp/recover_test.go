@@ -499,6 +499,14 @@ func TestLaunchChromeCleanProfileSpawns(t *testing.T) {
 	t.Cleanup(func() { spawnDirect, spawnOpen = oldDirect, oldOpen })
 	oldPid := launchedPid.Load()
 	t.Cleanup(func() { launchedPid.Store(oldPid) })
+	// Pin the binary seam to a path that exists on EVERY host: the
+	// production literal is a macOS app path, so on a Linux CI runner
+	// the stat fails and LaunchChrome takes the open lane — direct=0,
+	// a host-filesystem artifact, not a code defect (CI red since this
+	// test landed). The behavior under test is the direct lane itself.
+	oldBin := chromeBin
+	chromeBin = "/bin/sh"
+	t.Cleanup(func() { chromeBin = oldBin })
 
 	if err := LaunchChrome(9341, testProfile, true); err != nil {
 		t.Fatalf("clean profile must launch: %v", err)
