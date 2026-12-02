@@ -170,8 +170,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # CI OWNS the tap (process consult W2): the Homebrew bump is the last job
-  # of the same run that verified the tagged sha. Needs a fine-grained PAT
-  # with Contents:write on sinjab/homebrew-tap, stored as TAP_TOKEN.
+  # of the same run that verified the tagged sha. Auth = a write deploy
+  # key on sinjab/homebrew-tap (secret TAP_SSH_KEY) — scoped to that repo.
   tap:
     needs: [verify, release]
     runs-on: ubuntu-latest
@@ -180,7 +180,9 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: sinjab/homebrew-tap
-          token: ${{ secrets.TAP_TOKEN }}
+          # a WRITE DEPLOY KEY on the tap repo (id 171857069) — one repo,
+          # contents only; never a user token with account-wide scopes
+          ssh-key: ${{ secrets.TAP_SSH_KEY }}
           path: tap
 
       - name: Bump formula
