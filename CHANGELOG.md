@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.5] - 2026-12-02
+
+### Changed
+
+Releases are cut by CI, not by hand — this is the first tag through the new lane.
+
+- **Pushing a `v*.*.*` tag publishes the release** (`.github/workflows/release.yml`):
+  the `verify` job is the local `make can-release` exactly (golangci-lint on the
+  core, `teams` and `meta` modules, then `vet` + every test); publication only
+  runs on a green verify of the tagged commit.
+- **The Homebrew tap is bumped by the release itself.** A `tap` job updates
+  `sinjab/homebrew-tap` through a write-only deploy key (secret `TAP_SSH_KEY`,
+  one repository, contents only) — no user token with account-wide scopes is
+  involved any more.
+
+### Fixed
+
+- **Lint debt that hid real resource leaks is cleared (32 findings).** The
+  sibling `teams` module was never linted by CI; behind `errcheck`'s
+  per-kind cap sat unchecked `Close`/`Flock` returns on real resources —
+  all handled now. Error strings, a dead bound, a named predicate and two
+  unused test symbols fixed; the module gets its own `.golangci.yml`
+  (excluding `fmt.Fprint*` writers, whose CLI output is not an actionable
+  error). `make can-release` is green locally for the first time.
+
 ## [2.6.4] - 2026-12-02
 
 ### Fixed
