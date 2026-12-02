@@ -242,7 +242,7 @@ func (c *Client) SendMedia(recipient, path, caption, replyToMessageID string) (*
 	if followUpCaption != "" {
 		mediaContent = ""
 	}
-	c.persistOwnSend(resp.ID, jid.String(), mediaContent, strings.ToLower(string(mediaType)), up.URL, replyToMessageID, resp.Timestamp, false)
+	c.persistOwnSend(resp.ID, jid.String(), mediaContent, canonicalMediaType(mediaType), up.URL, replyToMessageID, resp.Timestamp, false)
 
 	if followUpCaption != "" {
 		txt := &waE2E.Message{Conversation: protoString(followUpCaption)}
@@ -828,6 +828,26 @@ func parseRecipient(recipient string) (types.JID, error) {
 		return types.ParseJID(recipient)
 	}
 	return types.JID{User: recipient, Server: "s.whatsapp.net"}, nil
+}
+
+// canonicalMediaType maps a whatsmeow MediaType to the store's vocabulary.
+// whatsmeow's constants are encryption KEY STRINGS ("WhatsApp Image Keys"),
+// not display types; persisting them verbatim produced rows like
+// "whatsapp document keys" (36 live rows at the time of the fix). The
+// canonical set is extractMediaInfo's (helpers.go). An unknown value passes
+// through unchanged so a future type is never silently relabelled.
+func canonicalMediaType(mt whatsmeow.MediaType) string {
+	switch mt {
+	case whatsmeow.MediaImage:
+		return "image"
+	case whatsmeow.MediaVideo:
+		return "video"
+	case whatsmeow.MediaAudio:
+		return "audio"
+	case whatsmeow.MediaDocument:
+		return "document"
+	}
+	return string(mt)
 }
 
 // persistOwnSend writes the row for a message this client just sent, so

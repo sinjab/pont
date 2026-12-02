@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"go.mau.fi/whatsmeow"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -230,5 +231,30 @@ func TestPersistOwnSendCreatesMissingChat(t *testing.T) {
 	}
 	if last != ts.Format(time.RFC3339) && last == "" {
 		t.Fatalf("chats.last_message_time must reflect the send; got %q", last)
+	}
+}
+
+// SendMedia persisted strings.ToLower(string(mediaType)) where mediaType is
+// a whatsmeow MediaType — an encryption KEY STRING ("WhatsApp Image Keys"),
+// not the store's canonical "image". 36 live rows carried
+// "whatsapp document keys". The canonical vocabulary is extractMediaInfo's
+// (helpers.go): image / video / audio / document. (consult EABCBB6E §7.1 +
+// 14EDC55C §7.1.)
+func TestCanonicalMediaType(t *testing.T) {
+	for mt, want := range map[whatsmeow.MediaType]string{
+		whatsmeow.MediaImage:    "image",
+		whatsmeow.MediaVideo:    "video",
+		whatsmeow.MediaAudio:    "audio",
+		whatsmeow.MediaDocument: "document",
+	} {
+		if got := canonicalMediaType(mt); got != want {
+			t.Errorf("%q: got %q want %q", mt, got, want)
+		}
+	}
+	if got := canonicalMediaType(whatsmeow.MediaType("image")); got != "image" {
+		t.Errorf("already-canonical value must pass through; got %q", got)
+	}
+	if got := canonicalMediaType(whatsmeow.MediaType("some future type")); got != "some future type" {
+		t.Errorf("unknown types must not be silently relabelled; got %q", got)
 	}
 }
