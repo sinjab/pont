@@ -80,7 +80,7 @@ func (c *Client) SendText(recipient, text, replyToMessageID string) (*SendMessag
 		return &SendMessageResult{Success: false, Message: err.Error()}, err
 	}
 
-	c.persistOwnSend(resp.ID, jid.String(), text, "", "", replyToMessageID, resp.Timestamp, false)
+	c.persistOwnSend(resp.ID, jid.String(), text, "", "", replyToMessageID, resp.Timestamp, false, nil)
 
 	return &SendMessageResult{
 		Success:   true,
@@ -242,13 +242,13 @@ func (c *Client) SendMedia(recipient, path, caption, replyToMessageID string) (*
 	if followUpCaption != "" {
 		mediaContent = ""
 	}
-	c.persistOwnSend(resp.ID, jid.String(), mediaContent, canonicalMediaType(mediaType), up.URL, replyToMessageID, resp.Timestamp, false)
+	c.persistOwnSend(resp.ID, jid.String(), mediaContent, canonicalMediaType(mediaType), up.URL, replyToMessageID, resp.Timestamp, false, nil)
 
 	if followUpCaption != "" {
 		txt := &waE2E.Message{Conversation: protoString(followUpCaption)}
 		cresp, cerr := c.sendMessageIdempotent(context.Background(), jid, txt)
 		if cerr == nil {
-			c.persistOwnSend(cresp.ID, jid.String(), followUpCaption, "", "", "", cresp.Timestamp, false)
+			c.persistOwnSend(cresp.ID, jid.String(), followUpCaption, "", "", "", cresp.Timestamp, false, nil)
 		}
 		return completeMediaCaption(result, recipient, cresp, cerr)
 	}
@@ -307,7 +307,7 @@ func loadForwardSource(db *store.DB, messageID, fromChatJID string) (*forwardSou
 }
 
 func (c *Client) ForwardMessage(recipient, messageID, fromChatJID string) (*SendMessageResult, error) {
-	if !c.WA.IsConnected() {
+	if !c.connected() {
 		return &SendMessageResult{Success: false, Message: "not connected"}, fmt.Errorf("not connected")
 	}
 
@@ -448,12 +448,20 @@ func (c *Client) ForwardMessage(recipient, messageID, fromChatJID string) (*Send
 		summary = fmt.Sprintf("forwarded to %s", recipient)
 	}
 
-	resp, err := c.sendMessageIdempotent(context.Background(), toJID, msg)
+	resp, err := c.send(context.Background(), toJID, msg)
 	if err != nil {
 		return &SendMessageResult{Success: false, Message: err.Error()}, err
 	}
 
-	c.persistOwnSend(resp.ID, toJID.String(), content, mediaType, url, "", resp.Timestamp, true)
+	// Persist the full media reference, not just type+url: without key,
+	// hashes, direct path and length the forwarded row can itself be
+	// neither downloaded nor forwarded again (consult 3/3).
+	var media *ownSendMedia
+	if mediaType != "" {
+		media = &ownSendMedia{filename: filename, directPath: directPath, mediaKeyTimestamp: mediaKeyTimestamp,
+			mediaKey: mediaKey, fileSHA256: fileSHA256, fileEncSHA256: fileEncSHA256, fileLength: fileLength}
+	}
+	c.persistOwnSend(resp.ID, toJID.String(), content, mediaType, url, "", resp.Timestamp, true, media)
 
 	return &SendMessageResult{
 		Success:   true,
@@ -830,6 +838,33 @@ func parseRecipient(recipient string) (types.JID, error) {
 	return types.JID{User: recipient, Server: "s.whatsapp.net"}, nil
 }
 
+// connected reports whether the WhatsApp client is up. Seam-friendly:
+// tests set isConnectedFn or leave WA nil.
+func (c *Client) connected() bool {
+	if c.isConnectedFn != nil {
+		return c.isConnectedFn()
+	}
+	return c.WA != nil && c.WA.IsConnected()
+}
+
+// send routes through the test seam when set, else the real idempotent send.
+func (c *Client) send(ctx context.Context, jid types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
+	if c.sendMessage != nil {
+		return c.sendMessage(ctx, jid, msg)
+	}
+	return c.sendMessageIdempotent(ctx, jid, msg)
+}
+
+// ownSendMedia carries the media reference for a row this client sent, so
+// the persisted row is downloadable and re-forwardable exactly like an
+// ingested one. Nil for text sends.
+type ownSendMedia struct {
+	filename, directPath                string
+	mediaKeyTimestamp                   int64
+	mediaKey, fileSHA256, fileEncSHA256 []byte
+	fileLength                          uint64
+}
+
 // canonicalMediaType maps a whatsmeow MediaType to the store's vocabulary.
 // whatsmeow's constants are encryption KEY STRINGS ("WhatsApp Image Keys"),
 // not display types; persisting them verbatim produced rows like
@@ -855,7 +890,7 @@ func canonicalMediaType(mt whatsmeow.MediaType) string {
 // round verification, local greppability). Best-effort by design: a
 // store failure never fails a send WhatsApp already accepted. Idempotent
 // on the (id, chat_jid) primary key — the retry path reuses ids.
-func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID string, ts time.Time, isForwarded bool) {
+func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID string, ts time.Time, isForwarded bool, media *ownSendMedia) {
 	if id == "" || chatJID == "" || c.Store == nil {
 		return
 	}
@@ -875,17 +910,32 @@ func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID 
 			last_message_time = excluded.last_message_time`, chatJID, ts); err != nil {
 		c.Logger.Warn("failed to upsert chat for own send", "jid", chatJID, "err", err)
 	}
+	// Media reference columns: written when a reference is supplied, else
+	// NULL — the same shape ingest leaves for text rows.
+	var mFilename, mDirectPath, mKeyTS, mKey, mSha, mEncSha, mLen any
+	if media != nil {
+		mFilename, mDirectPath, mKeyTS, mKey, mSha, mEncSha, mLen = media.filename, media.directPath, media.mediaKeyTimestamp, media.mediaKey, media.fileSHA256, media.fileEncSHA256, media.fileLength
+	}
 	if _, err := c.Store.Messages.Exec(`INSERT INTO messages
-		(id, chat_jid, sender, sender_name, content, timestamp, is_from_me, media_type, url, reply_to_id, is_forwarded)
-		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+		(id, chat_jid, sender, sender_name, content, timestamp, is_from_me, media_type, url, reply_to_id, is_forwarded,
+		 filename, direct_path, media_key_timestamp, media_key, file_sha256, file_enc_sha256, file_length)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO UPDATE SET
 			timestamp = excluded.timestamp,
 			content = CASE WHEN excluded.content != '' THEN excluded.content ELSE messages.content END,
 			media_type = CASE WHEN excluded.media_type IS NOT NULL AND excluded.media_type != '' THEN excluded.media_type ELSE messages.media_type END,
 			url = CASE WHEN excluded.url != '' THEN excluded.url ELSE messages.url END,
 			reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE messages.reply_to_id END,
-			is_forwarded = excluded.is_forwarded`,
-		id, chatJID, sender, senderName, content, ts, mediaType, url, replyToID, isForwarded); err != nil {
+			is_forwarded = excluded.is_forwarded,
+			filename = COALESCE(excluded.filename, messages.filename),
+			direct_path = COALESCE(excluded.direct_path, messages.direct_path),
+			media_key_timestamp = COALESCE(excluded.media_key_timestamp, messages.media_key_timestamp),
+			media_key = COALESCE(excluded.media_key, messages.media_key),
+			file_sha256 = COALESCE(excluded.file_sha256, messages.file_sha256),
+			file_enc_sha256 = COALESCE(excluded.file_enc_sha256, messages.file_enc_sha256),
+			file_length = COALESCE(excluded.file_length, messages.file_length)`,
+		id, chatJID, sender, senderName, content, ts, mediaType, url, replyToID, isForwarded,
+		mFilename, mDirectPath, mKeyTS, mKey, mSha, mEncSha, mLen); err != nil {
 		if c.Logger != nil {
 			c.Logger.Warn("self-persist failed for sent message", "id", id, "chat_jid", chatJID, "err", err)
 		}

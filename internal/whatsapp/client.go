@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow"
+	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -28,6 +29,13 @@ type Client struct {
 	Logger       *slog.Logger
 	BaseDir      string
 	SyncComplete chan struct{} // Signals when history sync is complete
+
+	// Test seams (same pattern as cdp's spawnDirect/spawnOpen): nil in
+	// production. Tests inject them so ForwardMessage/SendText run their
+	// real call sites without a live WhatsApp connection (consult 3/3,
+	// Dec 2 2026: no test previously reached ForwardMessage itself).
+	sendMessage   func(ctx context.Context, jid types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error)
+	isConnectedFn func() bool
 
 	pairResult        chan error    // Set when pairing succeeds (nil) or fails; drained by WaitForPairCompletion
 	postPairConnected chan struct{} // Sticky: set on every events.Connected; gates the post-pair reconnect
