@@ -185,3 +185,50 @@ func TestLoadForwardSourceNullContent(t *testing.T) {
 		t.Fatalf("got content=%q mediaType=%q fileLength=%d", src.content, src.mediaType, src.fileLength)
 	}
 }
+
+// newPersistTestClientNoChat builds a store with NO chats row — the shape
+// of a first-time recipient, or a phone JID whose thread lives under @lid.
+// newPersistTestClient seeds the chat and so hid the FK failure (consult
+// EABCBB6E B1 / 25072D24 §2.4).
+func newPersistTestClientNoChat(t *testing.T) *Client {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "messages.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return &Client{Store: db, Logger: slog.Default()}
+}
+
+// persistOwnSend must create the chat it writes into: messages.chat_jid has
+// a FOREIGN KEY to chats(jid) and the store opens with _foreign_keys=on, so
+// without the upsert the INSERT fails and the send's row is silently lost
+// (warning only) — the exact gap 2.6.3 was meant to close.
+func TestPersistOwnSendCreatesMissingChat(t *testing.T) {
+	c := newPersistTestClientNoChat(t)
+	ts := time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
+
+	c.persistOwnSend("own-new-1", "newcontact@s.whatsapp.net", "hi", "", "", "", ts, false)
+
+	var n int
+	if err := c.Store.Messages.QueryRow(
+		`SELECT COUNT(*) FROM messages WHERE id = ?`, "own-new-1").Scan(&n); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("own send to a chat absent from chats must still persist its row; got %d rows", n)
+	}
+	var chatN int
+	var last string
+	if err := c.Store.Messages.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(last_message_time), '') FROM chats WHERE jid = ?`,
+		"newcontact@s.whatsapp.net").Scan(&chatN, &last); err != nil {
+		t.Fatalf("chats query: %v", err)
+	}
+	if chatN != 1 {
+		t.Fatalf("the chat row must be created by the send; got %d", chatN)
+	}
+	if last != ts.Format(time.RFC3339) && last == "" {
+		t.Fatalf("chats.last_message_time must reflect the send; got %q", last)
+	}
+}

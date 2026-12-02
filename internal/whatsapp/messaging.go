@@ -844,6 +844,17 @@ func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID 
 		sender = c.WA.Store.ID.User
 	}
 	senderName := c.Store.ResolveSenderName(sender)
+	// messages.chat_jid has a FOREIGN KEY to chats(jid) and the store opens
+	// with _foreign_keys=on. A send to a chat not yet in chats (a new
+	// contact, or a phone JID whose thread lives under @lid) would fail the
+	// INSERT and silently lose the row — the gap this persistence exists to
+	// close. Upsert the chat first, exactly as ingest does (sync.go).
+	if _, err := c.Store.Messages.Exec(`INSERT INTO chats (jid, name, last_message_time) VALUES (?, '', ?)
+		ON CONFLICT(jid) DO UPDATE SET
+			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
+			last_message_time = excluded.last_message_time`, chatJID, ts); err != nil {
+		c.Logger.Warn("failed to upsert chat for own send", "jid", chatJID, "err", err)
+	}
 	if _, err := c.Store.Messages.Exec(`INSERT INTO messages
 		(id, chat_jid, sender, sender_name, content, timestamp, is_from_me, media_type, url, reply_to_id, is_forwarded)
 		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
