@@ -27,7 +27,7 @@ func TestPersistOwnSendWritesRow(t *testing.T) {
 	c, chatJID := newPersistTestClient(t)
 	ts := time.Date(2026, 11, 16, 13, 5, 4, 0, time.UTC)
 
-	c.persistOwnSend("own-send-1", chatJID, "hello there", "", "", "quoted-9", ts)
+	c.persistOwnSend("own-send-1", chatJID, "hello there", "", "", "quoted-9", ts, false)
 
 	var sender, content, replyID string
 	var fromMe bool
@@ -47,8 +47,8 @@ func TestPersistOwnSendIdempotent(t *testing.T) {
 	c, chatJID := newPersistTestClient(t)
 	ts := time.Date(2026, 11, 16, 13, 5, 4, 0, time.UTC)
 
-	c.persistOwnSend("own-send-2", chatJID, "first", "", "", "", ts)
-	c.persistOwnSend("own-send-2", chatJID, "", "audio", "https://mmg.example/x", "", ts.Add(time.Minute))
+	c.persistOwnSend("own-send-2", chatJID, "first", "", "", "", ts, false)
+	c.persistOwnSend("own-send-2", chatJID, "", "audio", "https://mmg.example/x", "", ts.Add(time.Minute), false)
 
 	var n int
 	var content string
@@ -74,7 +74,7 @@ func TestBuildQuotedMessageResolvesOwnSendRow(t *testing.T) {
 	ts := time.Date(2026, 11, 16, 13, 5, 4, 0, time.UTC)
 
 	// Own audio send persisted by the send path, then quoted by id.
-	c.persistOwnSend("own-send-3", chatJID, "", "audio", "https://mmg.example/a", "", ts)
+	c.persistOwnSend("own-send-3", chatJID, "", "audio", "https://mmg.example/a", "", ts, false)
 
 	ctx, err := c.buildQuotedMessage("own-send-3", chatJID)
 	if err != nil {
@@ -82,5 +82,67 @@ func TestBuildQuotedMessageResolvesOwnSendRow(t *testing.T) {
 	}
 	if ctx.StanzaID == nil || *ctx.StanzaID != "own-send-3" {
 		t.Fatalf("quote stanza id wrong: %v", ctx.StanzaID)
+	}
+}
+
+func TestPersistOwnSendForwardFlag(t *testing.T) {
+	c, chatJID := newPersistTestClient(t)
+	ts := time.Date(2026, 11, 16, 13, 5, 4, 0, time.UTC)
+
+	c.persistOwnSend("own-fwd-true", chatJID, "forwarded body", "", "", "", ts, true)
+	c.persistOwnSend("own-fwd-false", chatJID, "original body", "", "", "", ts, false)
+
+	for _, tc := range []struct {
+		id            string
+		wantForwarded int
+	}{
+		{"own-fwd-true", 1},
+		{"own-fwd-false", 0},
+	} {
+		var fromMe bool
+		var forwarded int
+		err := c.Store.Messages.QueryRow(
+			`SELECT is_from_me, is_forwarded FROM messages WHERE id = ? AND chat_jid = ?`,
+			tc.id, chatJID,
+		).Scan(&fromMe, &forwarded)
+		if err != nil {
+			t.Fatalf("query %s: %v", tc.id, err)
+		}
+		if !fromMe || forwarded != tc.wantForwarded {
+			t.Fatalf("%s: want is_from_me=true is_forwarded=%d, got is_from_me=%v is_forwarded=%d",
+				tc.id, tc.wantForwarded, fromMe, forwarded)
+		}
+	}
+}
+
+func TestPersistOwnSendForwardUpsert(t *testing.T) {
+	c, chatJID := newPersistTestClient(t)
+	ts := time.Date(2026, 11, 16, 13, 5, 4, 0, time.UTC)
+
+	c.persistOwnSend("own-fwd-upsert-1", chatJID, "hello", "", "", "", ts, false)
+	c.persistOwnSend("own-fwd-upsert-1", chatJID, "hello", "", "", "", ts.Add(time.Minute), true)
+
+	var n, forwarded int
+	if err := c.Store.Messages.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(is_forwarded), -1) FROM messages WHERE id = ? AND chat_jid = ?`,
+		"own-fwd-upsert-1", chatJID,
+	).Scan(&n, &forwarded); err != nil {
+		t.Fatalf("query upsert-1: %v", err)
+	}
+	if n != 1 || forwarded != 1 {
+		t.Fatalf("false->true upsert: want count=1 is_forwarded=1, got count=%d is_forwarded=%d", n, forwarded)
+	}
+
+	c.persistOwnSend("own-fwd-upsert-2", chatJID, "hello", "", "", "", ts, true)
+	c.persistOwnSend("own-fwd-upsert-2", chatJID, "hello", "", "", "", ts.Add(time.Minute), false)
+
+	if err := c.Store.Messages.QueryRow(
+		`SELECT COUNT(*), COALESCE(MAX(is_forwarded), -1) FROM messages WHERE id = ? AND chat_jid = ?`,
+		"own-fwd-upsert-2", chatJID,
+	).Scan(&n, &forwarded); err != nil {
+		t.Fatalf("query upsert-2: %v", err)
+	}
+	if n != 1 || forwarded != 0 {
+		t.Fatalf("true->false upsert: want count=1 is_forwarded=0, got count=%d is_forwarded=%d", n, forwarded)
 	}
 }

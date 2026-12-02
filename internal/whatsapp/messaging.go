@@ -78,7 +78,7 @@ func (c *Client) SendText(recipient, text, replyToMessageID string) (*SendMessag
 		return &SendMessageResult{Success: false, Message: err.Error()}, err
 	}
 
-	c.persistOwnSend(resp.ID, jid.String(), text, "", "", replyToMessageID, resp.Timestamp)
+	c.persistOwnSend(resp.ID, jid.String(), text, "", "", replyToMessageID, resp.Timestamp, false)
 
 	return &SendMessageResult{
 		Success:   true,
@@ -240,13 +240,13 @@ func (c *Client) SendMedia(recipient, path, caption, replyToMessageID string) (*
 	if followUpCaption != "" {
 		mediaContent = ""
 	}
-	c.persistOwnSend(resp.ID, jid.String(), mediaContent, strings.ToLower(string(mediaType)), up.URL, replyToMessageID, resp.Timestamp)
+	c.persistOwnSend(resp.ID, jid.String(), mediaContent, strings.ToLower(string(mediaType)), up.URL, replyToMessageID, resp.Timestamp, false)
 
 	if followUpCaption != "" {
 		txt := &waE2E.Message{Conversation: protoString(followUpCaption)}
 		cresp, cerr := c.sendMessageIdempotent(context.Background(), jid, txt)
 		if cerr == nil {
-			c.persistOwnSend(cresp.ID, jid.String(), followUpCaption, "", "", "", cresp.Timestamp)
+			c.persistOwnSend(cresp.ID, jid.String(), followUpCaption, "", "", "", cresp.Timestamp, false)
 		}
 		return completeMediaCaption(result, recipient, cresp, cerr)
 	}
@@ -311,6 +311,8 @@ func (c *Client) ForwardMessage(recipient, messageID, fromChatJID string) (*Send
 	// download — permanent "Couldn't download / ask that it be resent".
 	// Rows captured before v5 have no stored direct-path and forward
 	// URL-ONLY (DirectPath empty; clients fetch via the signed URL).
+	var msg *waE2E.Message
+	var summary string
 	if mediaType != "" {
 		if mediaType == "sticker" {
 			return &SendMessageResult{Success: false, Message: "sticker forwarding not supported"}, fmt.Errorf("sticker forwarding not supported")
@@ -400,33 +402,24 @@ func (c *Client) ForwardMessage(recipient, messageID, fromChatJID string) (*Send
 			return &SendMessageResult{Success: false, Message: "unsupported media type"}, fmt.Errorf("unsupported media type %q", mediaType)
 		}
 
-		resp, err := c.sendMessageIdempotent(context.Background(), toJID, m)
-		if err != nil {
-			return &SendMessageResult{Success: false, Message: err.Error()}, err
-		}
-
-		return &SendMessageResult{
-			Success:   true,
-			Message:   fmt.Sprintf("forwarded %s to %s", mediaType, recipient),
-			MessageID: resp.ID,
-			ChatJID:   toJID.String(),
-			Timestamp: resp.Timestamp.Format("2006-01-02T15:04:05Z07:00"),
-		}, nil
-	}
-
-	// Text forward: ExtendedTextMessage (not bare Conversation) so the
-	// bubble can carry ContextInfo — the WhatsApp "Forwarded" label,
-	// same as the media path above. Bare Conversation sends render
-	// label-less (proven 2026-10-21: text forwards arrived looking
-	// like original messages).
-	msg := &waE2E.Message{
-		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text: protoString(content),
-			ContextInfo: &waE2E.ContextInfo{
-				IsForwarded:     protoBool(true),
-				ForwardingScore: protoUint32(1),
+		msg = m
+		summary = fmt.Sprintf("forwarded %s to %s", mediaType, recipient)
+	} else {
+		// Text forward: ExtendedTextMessage (not bare Conversation) so the
+		// bubble can carry ContextInfo — the WhatsApp "Forwarded" label,
+		// same as the media path above. Bare Conversation sends render
+		// label-less (proven 2026-10-21: text forwards arrived looking
+		// like original messages).
+		msg = &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text: protoString(content),
+				ContextInfo: &waE2E.ContextInfo{
+					IsForwarded:     protoBool(true),
+					ForwardingScore: protoUint32(1),
+				},
 			},
-		},
+		}
+		summary = fmt.Sprintf("forwarded to %s", recipient)
 	}
 
 	resp, err := c.sendMessageIdempotent(context.Background(), toJID, msg)
@@ -434,9 +427,11 @@ func (c *Client) ForwardMessage(recipient, messageID, fromChatJID string) (*Send
 		return &SendMessageResult{Success: false, Message: err.Error()}, err
 	}
 
+	c.persistOwnSend(resp.ID, toJID.String(), content, mediaType, url, "", resp.Timestamp, true)
+
 	return &SendMessageResult{
 		Success:   true,
-		Message:   fmt.Sprintf("forwarded to %s", recipient),
+		Message:   summary,
 		MessageID: resp.ID,
 		ChatJID:   toJID.String(),
 		Timestamp: resp.Timestamp.Format("2006-01-02T15:04:05Z07:00"),
@@ -814,7 +809,7 @@ func parseRecipient(recipient string) (types.JID, error) {
 // round verification, local greppability). Best-effort by design: a
 // store failure never fails a send WhatsApp already accepted. Idempotent
 // on the (id, chat_jid) primary key — the retry path reuses ids.
-func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID string, ts time.Time) {
+func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID string, ts time.Time, isForwarded bool) {
 	if id == "" || chatJID == "" || c.Store == nil {
 		return
 	}
@@ -825,14 +820,15 @@ func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID 
 	senderName := c.Store.ResolveSenderName(sender)
 	if _, err := c.Store.Messages.Exec(`INSERT INTO messages
 		(id, chat_jid, sender, sender_name, content, timestamp, is_from_me, media_type, url, reply_to_id, is_forwarded)
-		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO UPDATE SET
 			timestamp = excluded.timestamp,
 			content = CASE WHEN excluded.content != '' THEN excluded.content ELSE messages.content END,
 			media_type = CASE WHEN excluded.media_type IS NOT NULL AND excluded.media_type != '' THEN excluded.media_type ELSE messages.media_type END,
 			url = CASE WHEN excluded.url != '' THEN excluded.url ELSE messages.url END,
-			reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE messages.reply_to_id END`,
-		id, chatJID, sender, senderName, content, ts, mediaType, url, replyToID); err != nil {
+			reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE messages.reply_to_id END,
+			is_forwarded = excluded.is_forwarded`,
+		id, chatJID, sender, senderName, content, ts, mediaType, url, replyToID, isForwarded); err != nil {
 		if c.Logger != nil {
 			c.Logger.Warn("self-persist failed for sent message", "id", id, "chat_jid", chatJID, "err", err)
 		}
