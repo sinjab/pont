@@ -22,8 +22,15 @@ jobs:
           fi
           go version
 
-      - name: Verify (lint + vet + all module tests)
-        run: make can-release
+      # Lint via the same action test.yml uses (installs golangci-lint; a bare
+      # 'make lint' on the runner fails — no golangci-lint binary, Dec 2 2026).
+      - uses: golangci/golangci-lint-action@v9.2.0
+        with:
+          version: latest
+          args: --timeout 5m
+
+      - name: Verify (vet + every module's tests)
+        run: make vet test
 
   build:
     needs: verify
