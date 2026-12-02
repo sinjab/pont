@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.3] - 2026-12-02
+
+### Fixed
+
+- **Own outbound forwards now persist to `messages.db`.** `pont forward`
+  previously sent the message but never wrote a row for it (text and media
+  sends did), so after a forward round the newest row in a thread was still
+  the last inbound, and downstream consumers that cite a verbatim row
+  timestamp (e.g. the life router's `done` marker) could not close the round.
+  `ForwardMessage` now self-persists on its success path via
+  `persistOwnSend`, with `is_from_me = 1` and `is_forwarded = 1`. Text and
+  media forward paths, which had separate send/return blocks, are unified
+  into one send + one persist; the result message for each is unchanged.
+  Persistence is best-effort, like every other send: a store failure never
+  fails a message WhatsApp already accepted. No migration — the
+  `is_forwarded` column already existed; `persistOwnSend` gains an
+  `isForwarded` argument and carries it through the `ON CONFLICT` upsert.
+  Tests: `TestPersistOwnSendForwardFlag`, `TestPersistOwnSendForwardUpsert`.
+
 ## [2.6.2] - 2026-11-29
 
 ### Added
