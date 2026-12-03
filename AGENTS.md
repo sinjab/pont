@@ -14,11 +14,17 @@ make run CMD="chats --limit 5"      # Run CLI command
 make test                           # Run all tests
 make lint                           # Check linting
 make fmt                            # Format code
-make can-release                    # Full CI (lint + test)
+make vet                             # go vet across every module (part of can-release)
+make can-release                    # Full CI (lint + vet + test)
 make build-meta                     # Build metactl (FB/IG sibling)
 make build-teams                    # Build teamsctl (Teams sibling)
 make test-teams                     # Test the teams sibling
+make set-version VERSION=x.x.x      # Stamp the version (the release workflow's build job runs this)
 ```
+
+## Release lane
+
+`.github/workflows/release.yml` fires on a `v*.*.*` tag push (tags are pushed only by the life repo's release gate) or `workflow_dispatch`. Jobs: `verify` (== `make can-release`) → 3-OS build → GitHub release → tap bump on `sinjab/homebrew-tap` via the `TAP_SSH_KEY` write deploy key (auth stays deploy-key-scoped — never widen it to a user token). Invariants (verified Dec 2 2026): the `Bump formula` step stays idempotent (`git diff --quiet` → green no-op; a re-run for a shipped tag must never go red on a clean tree), and same-ref runs serialize via `concurrency: release-<ref>` with `cancel-in-progress: false`.
 
 Sibling modules (`meta/`, `teams/`) build/test standalone (`cd meta|teams && go build ./...`); no CGO for `teams/`. `teams/` is the fastest feedback loop in the repo (CGO-free) — useful for agents prioritizing verification.
 
@@ -70,7 +76,7 @@ func runSend(cmd *cobra.Command, args []string) error {
 
 Pont-core tests use `go test -tags sqlite_fts5` (sibling modules run plain `go test ./...`). Manual testing: `./dist/pont doctor` and `./dist/pont auth status`.
 
-Hard rules for agents: never touch the operator's live session/message store on
+Hard rules for agents. **pont core:** never touch the operator's live session/message store on
 this machine — tests must use temp dirs (`--data-dir`/`PONT_DATA_DIR` or
 `t.TempDir()`); merge whatsmeow version bumps only after the live smoke test
 passes (`scripts/smoke-test.sh` on the dedicated smoke device — green CI cannot
@@ -78,12 +84,16 @@ see the WhatsApp network). Pont core's watch JSONL envelope is contract-frozen b
 `internal/cli/watch_envelope_test.go` goldens (regenerate deliberately with
 `go test -tags sqlite_fts5 ./internal/cli/ -update`).
 
-The `teams/` module must not touch the live teams-cli installation or its
+**teams:** the `teams/` module must not touch the live teams-cli installation or its
 runtime state (`~/.local/bin/teams-cli`, `~/.teams-cli/`) and must make no
 live Teams network calls from builds, tests, or dev loops; live smoke is
 operator-gated (phase 2), and teamsctl dev runtime state stays under
 `teams/dev-state/`.
-teamsctl may terminate only processes whose full cmdline provably matches its own launch shape (exact port flag AND exact profile argument, span-end proven — end-of-cmdline or a closed allowlist of follow-up spans: --no-first-run, --headless=new, about:blank; a bare "-" prefix is NOT proof); pattern-based or wildcard kills are forbidden.
+Teamsctl may terminate only processes whose full cmdline provably matches its own launch
+shape (exact port flag AND exact profile argument, span-end proven — end-of-cmdline
+or a closed allowlist of follow-up spans: --no-first-run, --headless=new,
+about:blank; a bare "-" prefix is NOT proof); pattern-based or wildcard kills are
+forbidden.
 
 teams test fixtures live in `teams/testdata/` and are enforced synthetic by
 `internal/scrub` — new fixtures must pass that scanner (single-char-repeat
@@ -93,12 +103,14 @@ the detection/decision logic through seams and httptest servers (recovery
 code can terminate processes; a test reaching the live lane could kill the
 operator's Chrome).
 
+Workflow edits: this Mac has no `actionlint` and no GNU `sed`; BSD `sed -E` rejects ERE backreferences, so release.yml's seds run only on the ubuntu runners — validate workflow edits with PyYAML and reproduce sed logic locally with `perl -i -pe`/`gsed`.
+
 ### Data Units
 
 Invalid `--tz`/`--since` values are usage errors: exit 2 (0 ok, 1 runtime).
 All timestamps ISO8601 UTC, stored/emitted; teams table renders may convert via `--tz` (raw `--json` fields and cached indexes stay UTC — do not "fix" the zone render back to hardcoded UTC). JIDs: `phone@s.whatsapp.net` (individual), `digits@lid` (privacy LID — messages often live HERE not on the phone JID), `id@g.us` (group).
 
-## Message content & ingest invariants (Nov 23 2026, caption consult R1)
+## Message content & ingest invariants
 
 - `messages.content` carries BOTH plain text AND image/video/document
   captions. There is no caption column. `media_type` is the ONLY
