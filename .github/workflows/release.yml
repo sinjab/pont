@@ -9,6 +9,14 @@ on:
   push:
     tags: ['v*.*.*']
 
+# Same-ref runs serialize: a tag push and an operator workflow_dispatch on the
+# same tag can both fire (v2.6.5 had exactly that race). Never cancel a run
+# that may be mid-publish — the queued same-ref run waits for the first to
+# finish and then no-ops in the tap job's idempotent bump.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # Gate (consult 25072D24 §7.1, Dec 2 2026): a dispatch must never publish
   # from a red commit. 2.6.3 was released while main's Test workflow was
@@ -196,6 +204,15 @@ jobs:
           sed -i -E "s#(archive/refs/tags/)v[^\"]+\.tar\.gz#\1v${VERSION}.tar.gz#" "$F"
           sed -i -E "s#(sha256 \")[0-9a-f]{64}(\")#\1${SHA256}\2#" "$F"
           grep -q "v${VERSION}.tar.gz" "$F" && grep -q "$SHA256" "$F"
+          # Idempotent re-run (tag push + dispatch on the same tag, or a
+          # re-run of either): when the seds are no-ops the tree is clean,
+          # and `git commit -am` exits 1 ("nothing to commit") under bash -e
+          # — v2.6.5 run 46947855827 failed exactly there. Detect the clean
+          # tree BEFORE any git add/commit and stop as a green no-op.
+          if git diff --quiet -- "$F"; then
+            echo "tap already at pont ${VERSION} (sha ${SHA256:0:12}) — nothing to bump"
+            exit 0
+          fi
           git config user.name "pont release bot"
           git config user.email "release@sinjab.github"
           git commit -am "pont ${VERSION}: release-gate (tag v${VERSION})"

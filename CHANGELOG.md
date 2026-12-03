@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A second Release run for the same tag no longer fails the Homebrew tap
+  bump.** A tag `push` and a `workflow_dispatch` on the same tag can both
+  fire (v2.6.5 had both within 11 minutes); the later run found the formula
+  already bumped, and `git commit -am` on the clean tree exited 1 ("nothing
+  to commit") under `bash -e`, failing its `tap` job after verify, the three
+  builds and the release had all succeeded. The `Bump formula` step in
+  `.github/workflows/release.yml` now checks `git diff --quiet` before
+  committing and stops as a green no-op ("tap already at pont … — nothing to
+  bump"); the workflow also gained a `concurrency` group
+  (`release-<ref>`, `cancel-in-progress: false` — a run mid-publish is never
+  cancelled) so same-ref runs queue behind the first instead of racing.
+
 ## [2.6.5] - 2026-12-02
 
 ### Changed
