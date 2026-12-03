@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`pont messages --after/--before` with a non-RFC3339 value is now a loud
+  usage error (exit 2) instead of a silently-unfiltered query.** The store's
+  `ListMessages` dropped an unparseable window bound (`if err == nil …`) and
+  ran the query unfiltered — a caller passing `--after '2026-12-03 01:01:57'`
+  (space-separated, not RFC3339) got up to `--limit` unfiltered messages
+  while believing the window was applied. The validation lives in the store
+  (`store.InvalidTimeFilterError`), so every store-API caller fails loud;
+  the CLI maps it to a usage error. Help on both flags now documents the
+  RFC3339 form (`2026-12-03T01:01:57+04:00`) and that default output is one
+  pretty-printed JSON array.
+
 - **A second Release run for the same tag no longer fails the Homebrew tap
   bump.** A tag `push` and a `workflow_dispatch` on the same tag can both
   fire (v2.6.5 had both within 11 minutes); the later run found the formula

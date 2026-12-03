@@ -116,7 +116,15 @@ pont messages <jid>           # View messages
 pont messages <jid> --limit 100
 pont messages <jid> --timeframe today
 pont messages <jid> --type image
+pont messages <jid> --after 2026-12-03T01:01:57+04:00
+pont messages <jid> --after 2026-12-03T01:01:57+04:00 --before 2026-12-03T23:59:59+04:00
 ```
+
+Window bounds `--after` / `--before` (inclusive) take RFC3339 timestamps —
+`2026-12-03T01:01:57+04:00` is a full example. A value that does not parse
+is a usage error (exit 2), never a silently-unfiltered query. Default output
+(`--format json`) is one pretty-printed JSON array: parse the whole stdout
+as a single document.
 
 ### Search
 

@@ -7,7 +7,9 @@ package store
 // via raw SQL (FTS triggers keep the index synced on insert).
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -208,6 +210,73 @@ func TestListMessagesFiltersAndWindow(t *testing.T) {
 	direct, _ := db.ListMessages(ListMessagesOptions{ChatJID: tDirect})
 	if !direct[0].IsFromMe || direct[0].ID != "M2" {
 		t.Errorf("M2 should be from_me")
+	}
+}
+
+// TestListMessagesTimeFilterPerFlag covers each window bound alone; the
+// both-bounds window is already frozen by TestListMessagesFiltersAndWindow.
+func TestListMessagesTimeFilterPerFlag(t *testing.T) {
+	db := fixtureDB(t)
+
+	after, err := db.ListMessages(ListMessagesOptions{After: "2026-10-01T09:30:00Z"})
+	if err != nil {
+		t.Fatalf("after-only window: %v", err)
+	}
+	if got := msgIDs(after); strings.Join(got, " ") != "M3 M5 M4" {
+		t.Errorf("after 09:30Z: ids %v, want [M3 M5 M4]", got)
+	}
+
+	before, err := db.ListMessages(ListMessagesOptions{Before: "2026-10-01T09:30:00Z"})
+	if err != nil {
+		t.Fatalf("before-only window: %v", err)
+	}
+	if got := msgIDs(before); strings.Join(got, " ") != "M4 M2 M1" {
+		t.Errorf("before 09:30Z: ids %v, want [M4 M2 M1]", got)
+	}
+}
+
+// TestListMessagesInvalidTimeFilterFailsLoud freezes the fail-loud contract
+// for the message time filters (dispatch INB-c98e0a75): an After/Before that
+// does not parse as RFC3339 must return a typed error naming the expected
+// form and the rejected value — never the silently-unfiltered query the old
+// `if err == nil` shape ran (the fixture's 5 rows would all come back while
+// the caller believes the window was applied).
+func TestListMessagesInvalidTimeFilterFailsLoud(t *testing.T) {
+	db := fixtureDB(t)
+
+	cases := []struct{ name, flag, value string }{
+		{"space-separated after", "after", "2026-12-03 01:01:57"},
+		{"space-separated before", "before", "2026-12-03 01:01:57"},
+		{"date-only after", "after", "2026-12-03"},
+		{"not a timestamp", "before", "yesterday-ish"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := ListMessagesOptions{}
+			if tc.flag == "after" {
+				opts.After = tc.value
+			} else {
+				opts.Before = tc.value
+			}
+
+			messages, err := db.ListMessages(opts)
+			var invalid *InvalidTimeFilterError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("want *InvalidTimeFilterError, got err=%v rows=%d", err, len(messages))
+			}
+			if invalid.Flag != tc.flag {
+				t.Errorf("flag = %q, want %q", invalid.Flag, tc.flag)
+			}
+			if invalid.Value != tc.value {
+				t.Errorf("value = %q, want %q", invalid.Value, tc.value)
+			}
+			if len(messages) != 0 {
+				t.Errorf("unfiltered query ran: %d rows came back", len(messages))
+			}
+			if msg := err.Error(); !strings.Contains(msg, tc.value) || !strings.Contains(msg, "RFC3339") {
+				t.Errorf("error must name the rejected value and the RFC3339 form: %s", msg)
+			}
+		})
 	}
 }
 

@@ -107,6 +107,19 @@ func (d *DB) OldestMessageForChat(chatJID string) (Message, error) {
 	return messages[0], nil
 }
 
+// InvalidTimeFilterError reports an After/Before filter value that does not
+// parse as RFC3339. ListMessages returns it instead of silently dropping the
+// filter — a dropped window is a lie to the caller (rows they never asked
+// for, presented as filtered). The CLI maps it to a usage error (exit 2).
+type InvalidTimeFilterError struct {
+	Flag  string // option name: "after" or "before"
+	Value string // the rejected value, verbatim
+}
+
+func (e *InvalidTimeFilterError) Error() string {
+	return fmt.Sprintf("invalid %s value %q: timestamps must be RFC3339 (e.g. 2026-12-03T01:01:57+04:00)", e.Flag, e.Value)
+}
+
 // ListMessages returns messages matching the given options.
 func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 	query := `
@@ -129,18 +142,20 @@ func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 
 	if opts.After != "" {
 		afterTime, err := time.Parse(time.RFC3339, opts.After)
-		if err == nil {
-			query += " AND m.timestamp >= ?"
-			args = append(args, afterTime)
+		if err != nil {
+			return nil, &InvalidTimeFilterError{Flag: "after", Value: opts.After}
 		}
+		query += " AND m.timestamp >= ?"
+		args = append(args, afterTime)
 	}
 
 	if opts.Before != "" {
 		beforeTime, err := time.Parse(time.RFC3339, opts.Before)
-		if err == nil {
-			query += " AND m.timestamp <= ?"
-			args = append(args, beforeTime)
+		if err != nil {
+			return nil, &InvalidTimeFilterError{Flag: "before", Value: opts.Before}
 		}
+		query += " AND m.timestamp <= ?"
+		args = append(args, beforeTime)
 	}
 
 	if opts.Type != "" {
