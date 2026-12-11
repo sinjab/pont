@@ -4,7 +4,7 @@ import "strings"
 
 // ParseVCardPhones extracts the dialable phone numbers from a raw
 // vCard payload (contact-card message). Real-world WhatsApp cards
-// label entries as `item1.TEL;waid=963...:+963 982 650 579`; plain
+// label entries as `item1.TEL;waid=12025550100:+1 202 555 0100`; plain
 // `TEL;type=CELL:+1234` also occurs. Values ride after the LAST
 // colon (a waid= param carries digits but never a colon), spacing is
 // preserved verbatim, duplicates collapse in first-seen order. The

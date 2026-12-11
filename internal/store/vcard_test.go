@@ -11,12 +11,13 @@ import (
 // 2026); plain TEL entries, dedup, noise lines and malformed lines
 // round out the contract.
 func TestParseVCardPhones(t *testing.T) {
-	// 1. Real-world WhatsApp card: item-prefixed TEL with waid param,
-	// base64 PHOTO noise, label lines — only the number surfaces.
+	// 1. Real-world WhatsApp card shape: item-prefixed TEL with waid param,
+	// base64 PHOTO noise, label lines — only the number surfaces (the number itself is
+	// reserved for fiction, NANP 555-0100).
 	real := "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nFN:م أبو محمود هيئة التقانة وأمن المعلومات\r\n" +
-		"item1.TEL;waid=963982650579:+963 982 650 579\r\nitem1.X-ABLabel:الجوّال\r\n" +
+		"item1.TEL;waid=12025550100:+1 202 555 0100\r\nitem1.X-ABLabel:الجوّال\r\n" +
 		"PHOTO;BASE64:/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==\r\nEND:VCARD"
-	if got := ParseVCardPhones(real); !reflect.DeepEqual(got, []string{"+963 982 650 579"}) {
+	if got := ParseVCardPhones(real); !reflect.DeepEqual(got, []string{"+1 202 555 0100"}) {
 		t.Fatalf("real-world card: got %v", got)
 	}
 
