@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`pont status` posts a WhatsApp status (story) from the terminal.**
+  `pont status post --file photo.jpg [--caption "…"]` posts an image or
+  video status through the same upload lane as `send --file`;
+  `pont status post "text"` and `pont status text "text" [--background
+  <name-or-hex>]` post a text status — optionally on a `#RRGGBB` or
+  CSS-colour-name background, with a black/white text colour picked for
+  contrast. The receipt is the send shape (`message_id`,
+  `chat_jid: status@broadcast`, `timestamp`). A missing `--file`/text, a
+  non-image/video file or an unknown colour is a usage error (exit 2) that
+  never connects. The target is whatsmeow's `types.StatusBroadcastJID`; the
+  audience follows the phone's status privacy setting.
+
 ### Fixed
 
 - **`pont messages --after/--before` with a non-RFC3339 value is now a loud

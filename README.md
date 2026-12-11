@@ -149,6 +149,20 @@ pont react <msg-id> --remove --chat <jid>
 pont delete <msg-id> --chat <jid>       # delete for everyone (revoke)
 ```
 
+### Status
+
+Post a status (story). Who sees it follows the account's status privacy setting.
+
+```bash
+pont status post --file photo.jpg                   # image or video status
+pont status post --file clip.mp4 --caption "Trip"   # with a caption
+pont status post "Hello from the terminal"          # plain text status
+pont status text "Big news"                         # text status
+pont status text "Big news" --background "#1faa59"  # on a colour: #RRGGBB or a name (black, blue, cyan, gray, green, grey, magenta, orange, pink, purple, red, teal, white, yellow)
+```
+
+`post` takes image (jpg, png, gif, webp) and video (mp4, avi, mov) files; anything else, a missing `--file`/text, or an unknown colour is a usage error (exit 2) that never connects. A posted status prints one receipt in the send shape — `{"message_id":"…","chat_jid":"status@broadcast","timestamp":"…"}` — and is stored locally under the `status@broadcast` chat, like any other send. With `--background`, the text colour is black or white — whichever contrasts more with the background. Status sending is experimental upstream (whatsmeow: it may not work for large contact lists).
+
 ### Groups
 
 ```bash

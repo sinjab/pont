@@ -1,6 +1,6 @@
 ---
 name: whatsapp
-description: Query WhatsApp chats, messages, contacts, groups. Send, forward, react. Use when the user asks about their WhatsApp messages, wants to search history, send messages, or manage chats.
+description: Query WhatsApp chats, messages, contacts, groups. Send, forward, react, post statuses (stories). Use when the user asks about their WhatsApp messages, wants to search history, send messages, post a status, or manage chats.
 ---
 
 # whatsapp-cli Skill
@@ -36,12 +36,14 @@ whatsapp messages <JID> [--timeframe today] [--type image] [--limit N]
 whatsapp search "keyword" [--chat JID] [--timeframe this_week]
 ```
 
-### Send, Forward, React
+### Send, Forward, React, Status
 
 ```bash
 whatsapp send <JID> "message" [--file photo.jpg] [--reply-to MSG_ID]
 whatsapp forward <TO_JID> <MSG_ID> --from <SOURCE_JID>
 whatsapp react <MSG_ID> "thumbsup" --chat <JID>
+whatsapp status post [--file photo.jpg] [--caption TEXT]   # post an image/video status (story); or: whatsapp status post "TEXT"
+whatsapp status text <TEXT> [--background "#RRGGBB"|NAME]  # text status, optionally on a colour
 ```
 
 ### Groups
