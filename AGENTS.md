@@ -83,6 +83,14 @@ passes (`scripts/smoke-test.sh` on the dedicated smoke device — green CI canno
 see the WhatsApp network). Pont core's watch JSONL envelope is contract-frozen by
 `internal/cli/watch_envelope_test.go` goldens (regenerate deliberately with
 `go test -tags sqlite_fts5 ./internal/cli/ -update`).
+Argument/flag validation in pont core exits 2 (`internal/cli/exit.go`): errors
+returned before `RunE` and `&usageError`-wrapped errors (bad `--after`/`--before`/
+`--timeframe`, mutually exclusive flags). In-process Cobra CLI tests: every
+package-level flag variable in `internal/cli/` must be reset in
+`resetFlagGlobals()` (`internal/cli/contract_test.go`) or values leak across
+tests. Pont core `messages.timestamp` is written by `internal/whatsapp/sync.go`
+as `time.Unix(...)` (local offset), so time-window tests must bind local-time
+values, not `.UTC()` (SQLite compares the stored text).
 
 **teams:** the `teams/` module must not touch the live teams-cli installation or its
 runtime state (`~/.local/bin/teams-cli`, `~/.teams-cli/`) and must make no
