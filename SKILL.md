@@ -57,8 +57,9 @@ whatsapp groups leave <JID>
 ### Other
 
 ```bash
-whatsapp contacts [--query NAME]
-whatsapp alias [JID NAME] [--remove]
+whatsapp contacts [--query NAME] [--sync]
+whatsapp whois <phone|jid> [--online] [--save-avatar DIR]   # who is behind a number; offline by default
+whatsapp alias [JID NAME] [--remove]                        # deprecated: use your contact store + whois
 whatsapp download <MSG_ID> --chat <JID>
 whatsapp export <JID> [--output file.json]
 whatsapp sync [--follow]
@@ -70,6 +71,7 @@ whatsapp doctor [--connect]
 | Type       | Format                   | Example                     |
 | ---------- | ------------------------ | --------------------------- |
 | Individual | `<phone>@s.whatsapp.net` | `1234567890@s.whatsapp.net` |
+| Privacy LID | `<digits>@lid` | `987600000101@lid` (same account as a phone JID; its digits are NOT a phone number) |
 | Group      | `<id>@g.us`              | `123456789-987654321@g.us`  |
 
 Use `whatsapp chats` to look up JIDs.

@@ -10,8 +10,13 @@ var aliasRemove bool
 
 var aliasCmd = &cobra.Command{
 	Use:   "alias [jid] [name]",
-	Short: "Manage local aliases for JIDs",
+	Short: "Manage local aliases for JIDs (deprecated)",
 	Long: `Manage local aliases for JIDs.
+
+Deprecated: aliases are kept for compatibility only and nothing else in pont
+reads them. Labels belong in your own contact store (the phone's address
+book, synced by WhatsApp); use ` + "`pont whois <phone|jid>`" + ` to see what
+pont knows about an address.
 
 Without arguments, lists all aliases.
 With JID and name, sets an alias.

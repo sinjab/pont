@@ -176,8 +176,9 @@ pont groups rename <jid> "Name"
 ### Other Commands
 
 ```bash
-pont contacts [--query]
-pont alias [<jid> <name>] [--remove]
+pont contacts [--query] [--sync]       # local read; --sync connects to refresh
+pont whois <phone|jid> [--online] [--save-avatar DIR]   # identify a number, offline by default
+pont alias [<jid> <name>] [--remove]   # deprecated: labels belong in your contact store; use whois
 pont download <msg-id> --chat <jid>
 pont export <jid> [--output file.json]
 pont context [--chats N] [--messages N]

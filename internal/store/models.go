@@ -45,11 +45,20 @@ type Message struct {
 	ChatName    *string `json:"chat_name,omitempty"`
 }
 
-// Contact represents a WhatsApp contact.
+// Contact represents one WhatsApp account as the session's contact store
+// knows it. A privacy LID and a phone number that are known to be the same
+// account are merged into one entry: JID is the phone JID when it is known
+// (else the LID JID), LID carries the privacy address.
 type Contact struct {
 	JID   string  `json:"jid"`
-	Phone string  `json:"phone_number"`
+	LID   string  `json:"lid,omitempty"`
+	Phone string  `json:"phone_number,omitempty"` // a real phone number (digits) — never a LID
 	Name  *string `json:"name,omitempty"`
+	// The contact-store fields, merged across both addresses of the pair.
+	FirstName     string `json:"first_name,omitempty"`
+	PushName      string `json:"push_name,omitempty"`
+	BusinessName  string `json:"business_name,omitempty"`
+	RedactedPhone string `json:"redacted_phone,omitempty"`
 }
 
 // SendResult represents the result of sending a message.

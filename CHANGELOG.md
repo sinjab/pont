@@ -21,6 +21,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never connects. The target is whatsmeow's `types.StatusBroadcastJID`; the
   audience follows the phone's status privacy setting.
 
+- **`pont whois <phone|jid>` identifies the account behind an address.**
+  Offline by default (no network, no writes): the contact-store fields on
+  both addresses of a LID↔phone pair, the pair and where it was learned
+  (`lid_mappings.source`, migration v9), competing claims, last traffic,
+  message count and shared groups; `pn_unmapped: true` for a LID with no
+  known phone — a number is never invented. `--online` adds IsOnWhatsApp,
+  GetUserInfo and the business profile, `--save-avatar DIR` the picture;
+  online calls write to the ID map (stated in help).
+- **`pont contacts` reads the local session store without connecting**
+  (`--sync` connects to refresh). One entry per account: a LID and phone
+  known to be the same account are merged, with `lid`, `push_name`,
+  `business_name`, `first_name`, `redacted_phone`; `phone_number` is only
+  ever a real phone number (it used to carry a LID's digits).
+
+### Fixed
+
+- **Identity resolution no longer fabricates addresses or names.** Ingest
+  wrote a `<sender>@s.whatsapp.net` chat row for every group and history
+  sender — 1,347 empty shells live, 1,324 of them LID digits cast onto the
+  phone server. Now one row per conversation under its true address; the
+  LID↔phone pairs from SenderAlt/RecipientAlt, history sync and push names
+  are persisted with their source; the display chain is address-book name
+  on EITHER address → push name → business name; digits are never a name.
+  Unknown sender names are stored as NULL and the read side sees through
+  the legacy `''` (`COALESCE(NULLIF(sender_name,''), l.name)`). Existing
+  rows are not rewritten — the shell cleanup is a separate gated step.
+
+### Deprecated
+
+- **`pont alias`** is kept for compatibility only (nothing reads it). Labels
+  belong in the user's own contact store; use `pont whois`.
+
 ### Fixed
 
 - **`pont messages --after/--before` with a non-RFC3339 value is now a loud

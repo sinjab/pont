@@ -1,14 +1,48 @@
 package whatsapp
 
 import (
-	"database/sql"
 	"strings"
 	"time"
 
 	waHistorySync "go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+
+	"github.com/sinjab/pont/internal/store"
 )
+
+// upsertChat refreshes a conversation's own row: its label when the resolver
+// found one, and its last-message time.
+const upsertChatSQL = `INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
+	ON CONFLICT(jid) DO UPDATE SET
+		name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
+		last_message_time = excluded.last_message_time`
+
+// insertMessageSQL stores a message. An unknown sender name is NULL, which
+// the read side sees through (COALESCE(NULLIF(sender_name, ''), l.name)).
+const insertMessageSQL = `INSERT INTO messages
+	(id, chat_jid, sender, sender_jid, sender_name, content, timestamp, is_from_me, media_type, filename, url, direct_path, media_key_timestamp, media_key, file_sha256, file_enc_sha256, file_length, reply_to_id, reply_to_text, vcard, is_forwarded)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id, chat_jid) DO UPDATE SET
+		sender = excluded.sender,
+		sender_jid = CASE WHEN excluded.sender_jid != '' THEN excluded.sender_jid ELSE messages.sender_jid END,
+		sender_name = CASE WHEN excluded.sender_name != '' THEN excluded.sender_name ELSE messages.sender_name END,
+		content = CASE WHEN excluded.content != '' THEN excluded.content ELSE messages.content END,
+		timestamp = excluded.timestamp,
+		is_from_me = excluded.is_from_me,
+		media_type = CASE WHEN excluded.media_type IS NOT NULL AND excluded.media_type != '' THEN excluded.media_type ELSE messages.media_type END,
+		filename = CASE WHEN excluded.filename IS NOT NULL AND excluded.filename != '' THEN excluded.filename ELSE messages.filename END,
+		url = CASE WHEN excluded.url != '' THEN excluded.url ELSE messages.url END,
+		direct_path = CASE WHEN excluded.direct_path != '' THEN excluded.direct_path ELSE messages.direct_path END,
+		media_key_timestamp = CASE WHEN excluded.media_key_timestamp != 0 THEN excluded.media_key_timestamp ELSE messages.media_key_timestamp END,
+		media_key = CASE WHEN excluded.media_key IS NOT NULL THEN excluded.media_key ELSE messages.media_key END,
+		file_sha256 = CASE WHEN excluded.file_sha256 IS NOT NULL THEN excluded.file_sha256 ELSE messages.file_sha256 END,
+		file_enc_sha256 = CASE WHEN excluded.file_enc_sha256 IS NOT NULL THEN excluded.file_enc_sha256 ELSE messages.file_enc_sha256 END,
+		file_length = CASE WHEN excluded.file_length != 0 THEN excluded.file_length ELSE messages.file_length END,
+		reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE messages.reply_to_id END,
+		reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE messages.reply_to_text END,
+		vcard = CASE WHEN excluded.vcard != '' THEN excluded.vcard ELSE messages.vcard END,
+		is_forwarded = CASE WHEN excluded.is_forwarded IS NOT NULL THEN excluded.is_forwarded ELSE messages.is_forwarded END`
 
 // handleMessage processes real-time incoming messages and persists them.
 func (c *Client) handleMessage(msg *events.Message) {
@@ -21,61 +55,31 @@ func (c *Client) handleMessage(msg *events.Message) {
 	vcard := extractContactVCard(msg.Message)                                                                                                 // raw contact-card payload (migration v6)
 	isForwarded := extractForwardInfo(msg.Message)                                                                                            // protocol forwarded flag (migration v7)
 
+	// Identity evidence rides every message — also a protocol node or a
+	// reaction that pont will not store — so it is recorded first: the
+	// sender's other address (SenderAlt / RecipientAlt) as a sourced pair,
+	// and the push name on both addresses.
+	c.recordIdentityHints(msg.Info)
+
 	if content == "" && mediaType == "" {
 		return
 	}
 
-	// Resolve sender name
+	// Address-book name on either address of the pair, then push, then business; "" when unknown.
 	senderName := c.resolveSenderName(sender, msg.Info.Sender, msg.Info.PushName)
 
-	// Ensure we have a per-sender chat entry
-	if sender != "" {
-		indiv := types.JID{User: sender, Server: "s.whatsapp.net"}
-		var existing sql.NullString
-		_ = c.Store.Messages.QueryRow("SELECT name FROM chats WHERE jid = ?", indiv.String()).Scan(&existing)
-		if !existing.Valid {
-			resolved := c.resolvePreferredName(indiv.String())
-			_, _ = c.Store.Messages.Exec("INSERT INTO chats (jid, name) VALUES (?, ?)", indiv.String(), resolved)
-		} else if existing.String == "" {
-			resolved := c.resolvePreferredName(indiv.String())
-			if resolved != "" {
-				_, _ = c.Store.Messages.Exec("UPDATE chats SET name = ? WHERE jid = ?", resolved, indiv.String())
-			}
-		}
-	}
-
-	name := c.getChatName(msg.Info.Chat.String(), chatJID, nil, sender)
-	if _, err := c.Store.Messages.Exec(`INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
-		ON CONFLICT(jid) DO UPDATE SET
-			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
-			last_message_time = excluded.last_message_time`, chatJID, name, msg.Info.Timestamp); err != nil {
+	// One chat row per conversation, under its TRUE address. This used to
+	// also write a `<sender user>@s.whatsapp.net` row for every group and
+	// history sender — 1,347 empty shells in the live store, 1,324 of them
+	// LID digits cast onto the phone server. A 1:1 thread is its sender's
+	// row; a group sender has no row of its own.
+	name := c.getChatName(chatJID, nil)
+	if _, err := c.Store.Messages.Exec(upsertChatSQL, chatJID, name, msg.Info.Timestamp); err != nil {
 		c.Logger.Warn("failed to upsert chat", "jid", chatJID, "err", err)
 	}
 
-	if _, err := c.Store.Messages.Exec(`INSERT INTO messages
-		(id, chat_jid, sender, sender_jid, sender_name, content, timestamp, is_from_me, media_type, filename, url, direct_path, media_key_timestamp, media_key, file_sha256, file_enc_sha256, file_length, reply_to_id, reply_to_text, vcard, is_forwarded)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id, chat_jid) DO UPDATE SET
-			sender = excluded.sender,
-			sender_jid = CASE WHEN excluded.sender_jid != '' THEN excluded.sender_jid ELSE messages.sender_jid END,
-			sender_name = CASE WHEN excluded.sender_name != '' THEN excluded.sender_name ELSE messages.sender_name END,
-			content = CASE WHEN excluded.content != '' THEN excluded.content ELSE messages.content END,
-			timestamp = excluded.timestamp,
-			is_from_me = excluded.is_from_me,
-			media_type = CASE WHEN excluded.media_type IS NOT NULL AND excluded.media_type != '' THEN excluded.media_type ELSE messages.media_type END,
-			filename = CASE WHEN excluded.filename IS NOT NULL AND excluded.filename != '' THEN excluded.filename ELSE messages.filename END,
-			url = CASE WHEN excluded.url != '' THEN excluded.url ELSE messages.url END,
-			direct_path = CASE WHEN excluded.direct_path != '' THEN excluded.direct_path ELSE messages.direct_path END,
-			media_key_timestamp = CASE WHEN excluded.media_key_timestamp != 0 THEN excluded.media_key_timestamp ELSE messages.media_key_timestamp END,
-			media_key = CASE WHEN excluded.media_key IS NOT NULL THEN excluded.media_key ELSE messages.media_key END,
-			file_sha256 = CASE WHEN excluded.file_sha256 IS NOT NULL THEN excluded.file_sha256 ELSE messages.file_sha256 END,
-			file_enc_sha256 = CASE WHEN excluded.file_enc_sha256 IS NOT NULL THEN excluded.file_enc_sha256 ELSE messages.file_enc_sha256 END,
-			file_length = CASE WHEN excluded.file_length != 0 THEN excluded.file_length ELSE messages.file_length END,
-			reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE messages.reply_to_id END,
-			reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE messages.reply_to_text END,
-			vcard = CASE WHEN excluded.vcard != '' THEN excluded.vcard ELSE messages.vcard END,
-			is_forwarded = CASE WHEN excluded.is_forwarded IS NOT NULL THEN excluded.is_forwarded ELSE messages.is_forwarded END`,
-		msg.Info.ID, chatJID, sender, senderJID, senderName, content, msg.Info.Timestamp, msg.Info.IsFromMe, mediaType, filename, url, directPath, mediaKeyTimestamp, mediaKey, fileSHA256, fileEncSHA256, fileLength, replyToID, replyToText, vcard, isForwarded,
+	if _, err := c.Store.Messages.Exec(insertMessageSQL,
+		msg.Info.ID, chatJID, sender, senderJID, nullableName(senderName), content, msg.Info.Timestamp, msg.Info.IsFromMe, mediaType, filename, url, directPath, mediaKeyTimestamp, mediaKey, fileSHA256, fileEncSHA256, fileLength, replyToID, replyToText, vcard, isForwarded,
 	); err != nil {
 		c.Logger.Warn("failed to store message", "id", msg.Info.ID, "chat_jid", chatJID, "err", err)
 	}
@@ -83,7 +87,7 @@ func (c *Client) handleMessage(msg *events.Message) {
 
 // handleHistorySync persists conversations and messages received during a history sync.
 func (c *Client) handleHistorySync(hs *events.HistorySync) HistorySyncResult {
-	if hs == nil || hs.Data == nil || hs.Data.Conversations == nil {
+	if hs == nil || hs.Data == nil {
 		return HistorySyncResult{}
 	}
 
@@ -91,6 +95,15 @@ func (c *Client) handleHistorySync(hs *events.HistorySync) HistorySyncResult {
 	moreAvailable := false
 	isOnDemand := hs.Data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND
 	conversationCount := len(hs.Data.Conversations)
+
+	// The envelope's global pairs and push names. whatsmeow keeps its own
+	// copies; pont records the pairs with where they came from.
+	for _, mapping := range hs.Data.GetPhoneNumberToLidMappings() {
+		c.recordLIDPairJIDs(mapping.GetLidJID(), mapping.GetPnJID(), store.LIDSourceHistorySync)
+	}
+	for _, name := range hs.Data.GetPushnames() {
+		c.storePushNameJIDs(name.GetID(), name.GetPushname())
+	}
 
 	for _, conv := range hs.Data.Conversations {
 		if conv == nil || conv.ID == nil {
@@ -105,7 +118,10 @@ func (c *Client) handleHistorySync(hs *events.HistorySync) HistorySyncResult {
 			continue
 		}
 
-		name := c.getChatName(jid.String(), chatJID, conv, "")
+		// A 1:1 thread states both of its addresses.
+		c.recordLIDPairJIDs(conv.GetLidJID(), conv.GetPnJID(), store.LIDSourceHistoryConversation)
+
+		name := c.getChatName(chatJID, conv)
 		endType := conv.GetEndOfHistoryTransferType()
 		if endType == waHistorySync.Conversation_COMPLETE_BUT_MORE_MESSAGES_REMAIN_ON_PRIMARY ||
 			endType == waHistorySync.Conversation_COMPLETE_ON_DEMAND_SYNC_BUT_MORE_MSG_REMAIN_ON_PRIMARY {
@@ -116,10 +132,7 @@ func (c *Client) handleHistorySync(hs *events.HistorySync) HistorySyncResult {
 			ts := conv.Messages[0].Message.GetMessageTimestamp()
 			if ts != 0 {
 				t := time.Unix(int64(ts), 0)
-				if _, err := c.Store.Messages.Exec(`INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
-					ON CONFLICT(jid) DO UPDATE SET
-						name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
-						last_message_time = excluded.last_message_time`, chatJID, name, t); err != nil {
+				if _, err := c.Store.Messages.Exec(upsertChatSQL, chatJID, name, t); err != nil {
 					c.Logger.Warn("history sync: failed to upsert chat", "jid", chatJID, "err", err)
 				}
 			}
@@ -188,22 +201,11 @@ func (c *Client) handleHistorySync(hs *events.HistorySync) HistorySyncResult {
 			if sndFull == "" {
 				sndFull = snd
 			}
-
-			// Upsert a per-sender chat entry
-			if !fromMe && snd != "" {
-				indiv := types.JID{User: snd, Server: "s.whatsapp.net"}
-				var existing sql.NullString
-				_ = c.Store.Messages.QueryRow("SELECT name FROM chats WHERE jid = ?", indiv.String()).Scan(&existing)
-				if !existing.Valid {
-					resolved := c.resolvePreferredName(indiv.String())
-					_, _ = c.Store.Messages.Exec("INSERT INTO chats (jid, name) VALUES (?, ?)", indiv.String(), resolved)
-				} else if existing.String == "" {
-					resolved := c.resolvePreferredName(indiv.String())
-					if resolved != "" {
-						_, _ = c.Store.Messages.Exec("UPDATE chats SET name = ? WHERE jid = ?", resolved, indiv.String())
-					}
-				}
-			}
+			senderJID := parseJIDOrEmpty(sndFull)
+			pushName := m.Message.GetPushName()
+			// whatsmeow stores the push names of a PUSH_NAME sync, not the
+			// ones riding a FULL sync's messages; those are kept here.
+			c.storePushName(senderJID, pushName)
 
 			id := ""
 			if m.Message.Key != nil && m.Message.Key.ID != nil {
@@ -216,38 +218,12 @@ func (c *Client) handleHistorySync(hs *events.HistorySync) HistorySyncResult {
 			}
 			t := time.Unix(int64(ts), 0)
 
-			// Resolve sender name for history sync messages
-			senderName := c.Store.ResolveSenderName(snd)
-			if senderName == "" {
-				// Try to resolve from phone-based JID
-				phoneJID := types.JID{User: snd, Server: "s.whatsapp.net"}
-				senderName = c.resolvePreferredName(phoneJID.String())
-			}
+			// The sender's name through the identity chain; NULL when unknown
+			// (the old lane fell back to the bare digits).
+			senderName := c.resolveSenderName(snd, senderJID, pushName)
 
-			if _, err := c.Store.Messages.Exec(`INSERT INTO messages
-				(id, chat_jid, sender, sender_jid, sender_name, content, timestamp, is_from_me, media_type, filename, url, direct_path, media_key_timestamp, media_key, file_sha256, file_enc_sha256, file_length, reply_to_id, reply_to_text, vcard, is_forwarded)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(id, chat_jid) DO UPDATE SET
-					sender = excluded.sender,
-					sender_jid = CASE WHEN excluded.sender_jid != '' THEN excluded.sender_jid ELSE messages.sender_jid END,
-					sender_name = CASE WHEN excluded.sender_name != '' THEN excluded.sender_name ELSE messages.sender_name END,
-					content = CASE WHEN excluded.content != '' THEN excluded.content ELSE messages.content END,
-					timestamp = excluded.timestamp,
-					is_from_me = excluded.is_from_me,
-					media_type = CASE WHEN excluded.media_type IS NOT NULL AND excluded.media_type != '' THEN excluded.media_type ELSE messages.media_type END,
-					filename = CASE WHEN excluded.filename IS NOT NULL AND excluded.filename != '' THEN excluded.filename ELSE messages.filename END,
-					url = CASE WHEN excluded.url != '' THEN excluded.url ELSE messages.url END,
-					direct_path = CASE WHEN excluded.direct_path != '' THEN excluded.direct_path ELSE messages.direct_path END,
-					media_key_timestamp = CASE WHEN excluded.media_key_timestamp != 0 THEN excluded.media_key_timestamp ELSE messages.media_key_timestamp END,
-					media_key = CASE WHEN excluded.media_key IS NOT NULL THEN excluded.media_key ELSE messages.media_key END,
-					file_sha256 = CASE WHEN excluded.file_sha256 IS NOT NULL THEN excluded.file_sha256 ELSE messages.file_sha256 END,
-					file_enc_sha256 = CASE WHEN excluded.file_enc_sha256 IS NOT NULL THEN excluded.file_enc_sha256 ELSE messages.file_enc_sha256 END,
-					file_length = CASE WHEN excluded.file_length != 0 THEN excluded.file_length ELSE messages.file_length END,
-				reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE messages.reply_to_id END,
-				reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE messages.reply_to_text END,
-				vcard = CASE WHEN excluded.vcard != '' THEN excluded.vcard ELSE messages.vcard END,
-				is_forwarded = CASE WHEN excluded.is_forwarded IS NOT NULL THEN excluded.is_forwarded ELSE messages.is_forwarded END`,
-				id, chatJID, snd, sndFull, senderName, text, t, fromMe, mt, fn, u, dp, mkt, mk, sha, enc, fl, rID, rText, vc, fwd); err != nil {
+			if _, err := c.Store.Messages.Exec(insertMessageSQL,
+				id, chatJID, snd, sndFull, nullableName(senderName), text, t, fromMe, mt, fn, u, dp, mkt, mk, sha, enc, fl, rID, rText, vc, fwd); err != nil {
 				c.Logger.Warn("history sync: failed to store message", "id", id, "chat_jid", chatJID, "err", err)
 				continue
 			}
@@ -260,6 +236,9 @@ func (c *Client) handleHistorySync(hs *events.HistorySync) HistorySyncResult {
 }
 
 // backfillChatNames finds chats without a proper name and updates them.
+// Existing rows are only rewritten when the chain finds a real name; the
+// fabricated sender shells and stored sender names are a separate, gated
+// cleanup.
 func (c *Client) backfillChatNames() {
 	if c.Store == nil || c.Store.Messages == nil {
 		return

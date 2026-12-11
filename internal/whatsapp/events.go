@@ -78,7 +78,9 @@ func (c *Client) DescribeMessage(msg *events.Message) MessageDescription {
 	if msg.Info.DeviceSentMeta != nil {
 		d.DeviceSent = true
 	}
-	if name := c.resolveSenderName(msg.Info.Sender.User, msg.Info.Sender, msg.Info.PushName); name != "" {
+	// The event states the sender's other address itself; it lets the name
+	// resolve on the very first message, before the pair is persisted.
+	if name, _ := c.resolveNameWithAlt(msg.Info.Sender.ToNonAD(), msg.Info.SenderAlt, msg.Info.PushName); name != "" {
 		d.SenderName = name
 	}
 

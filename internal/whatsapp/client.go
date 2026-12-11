@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	waHistorySync "go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -36,6 +37,17 @@ type Client struct {
 	// Dec 2 2026: no test previously reached ForwardMessage itself).
 	sendMessage   func(ctx context.Context, jid types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error)
 	isConnectedFn func() bool
+	// getGroupInfoFn is the group-metadata seam the display-name chain
+	// consults for @g.us addresses (a live round trip in production).
+	getGroupInfoFn func(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
+
+	// whois seams: nil in production -> the real whatsmeow call. Tests arm
+	// them so `whois --online` runs its real call sites with no network.
+	isOnWhatsAppFn       func(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
+	getUserInfoFn        func(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
+	getBusinessProfileFn func(ctx context.Context, jid types.JID) (*types.BusinessProfile, error)
+	getProfilePictureFn  func(ctx context.Context, jid types.JID, preview bool) (*types.ProfilePictureInfo, error)
+	downloadFn           func(ctx context.Context, url string) ([]byte, error)
 
 	pairResult        chan error    // Set when pairing succeeds (nil) or fails; drained by WaitForPairCompletion
 	postPairConnected chan struct{} // Sticky: set on every events.Connected; gates the post-pair reconnect
@@ -211,112 +223,77 @@ func (c *Client) Logout() error {
 	return nil
 }
 
-// getChatName attempts to resolve a friendly chat name.
-func (c *Client) getChatName(jid, chatJID string, _ any, sender string) string {
-	// Try to get existing name from DB
+// getChatName picks the label stored for a chat row. A name from the
+// contact store (address book or verified business) outranks whatever the
+// row already holds — a stored name can only be staler. Otherwise a stored
+// name that is a real name is kept as is. A row whose label is empty or
+// merely digits (what the old resolver wrote for unknown chats) is treated
+// as unnamed and worked down the chain: the synced conversation name
+// (history sync carries it; the live path has none), then the chain for the
+// chat's own address — for a 1:1 thread that is the peer, for a group its
+// live metadata. The last resort is the JID's user part: a chat row always
+// has some label, but digits are never offered as a NAME by the resolvers.
+func (c *Client) getChatName(chatJID string, conv *waHistorySync.Conversation) string {
 	var existing sql.NullString
 	_ = c.Store.Messages.QueryRow("SELECT name FROM chats WHERE jid = ?", chatJID).Scan(&existing)
-	if existing.Valid && existing.String != "" {
-		return existing.String
+	stored := existing.String
+	if isName(stored) {
+		if name, source := c.resolveName(parseJIDOrEmpty(chatJID), ""); source == NameSourceContact || source == NameSourceBusiness {
+			return name
+		}
+		return stored
 	}
-
-	// Try to resolve from WhatsApp
-	parsedJID, err := parseJID(jid)
-	if err == nil {
-		if name := c.resolvePreferredName(parsedJID); name != "" {
+	if conv != nil {
+		if name := firstNonEmpty(namedOrEmpty(conv.GetName()), namedOrEmpty(conv.GetDisplayName())); name != "" {
 			return name
 		}
 	}
-
-	// Fallback to sender or JID user part
-	if sender != "" {
-		return sender
+	if name, _ := c.resolveName(parseJIDOrEmpty(chatJID), ""); name != "" {
+		return name
 	}
-
-	if idx := strings.Index(chatJID, "@"); idx > 0 {
-		return chatJID[:idx]
-	}
-
-	return chatJID
+	return chatJID[:strings.LastIndex(chatJID, "@")]
 }
 
-// resolveSenderName resolves a sender identifier to a display name.
-// It checks: 1) LID mappings, 2) contact store, 3) push name.
-func (c *Client) resolveSenderName(sender string, senderJID types.JID, pushName string) string {
-	// First try LID mappings from our store
-	if c.Store != nil {
-		if name := c.Store.ResolveSenderName(sender); name != "" {
-			return name
-		}
+// namedOrEmpty returns s when it is a real name, else "".
+func namedOrEmpty(s string) string {
+	if isName(s) {
+		return s
 	}
-
-	// Try the contact store with phone-based JID
-	if !senderJID.IsEmpty() {
-		if contact, err := c.WA.Store.Contacts.GetContact(context.Background(), senderJID); err == nil {
-			if contact.FullName != "" {
-				return contact.FullName
-			}
-			if contact.PushName != "" {
-				return contact.PushName
-			}
-		}
-
-		// Try as phone-based JID
-		phoneJID := types.JID{User: sender, Server: "s.whatsapp.net"}
-		if contact, err := c.WA.Store.Contacts.GetContact(context.Background(), phoneJID); err == nil {
-			if contact.FullName != "" {
-				return contact.FullName
-			}
-			if contact.PushName != "" {
-				return contact.PushName
-			}
-		}
-	}
-
-	// Fall back to push name from the message
-	if pushName != "" {
-		return pushName
-	}
-
 	return ""
 }
 
-// resolvePreferredName tries to resolve a human-friendly name for a JID.
-func (c *Client) resolvePreferredName(jid interface{}) string {
-	// This handles both string and types.JID
-	var jidStr string
-	switch v := jid.(type) {
-	case string:
-		jidStr = v
-	default:
-		jidStr = fmt.Sprintf("%v", jid)
+// parseJIDOrEmpty parses a JID string, yielding the empty JID on failure.
+func parseJIDOrEmpty(jid string) types.JID {
+	parsed, err := parseJID(jid)
+	if err != nil {
+		return types.EmptyJID
 	}
+	return parsed
+}
 
-	parsedJID, err := parseJID(jidStr)
+// resolveSenderName resolves a message sender to a display name through the
+// chain in resolveName: address-book name on either address of the pair,
+// push name, business name. Empty when nothing real is known — the caller
+// then shows the JID; the digits are never returned as a name.
+func (c *Client) resolveSenderName(sender string, senderJID types.JID, pushName string) string {
+	if senderJID.IsEmpty() {
+		parsed, err := parseJID(sender)
+		if err != nil {
+			return ""
+		}
+		senderJID = parsed
+	}
+	name, _ := c.resolveName(senderJID.ToNonAD(), pushName)
+	return name
+}
+
+// resolvePreferredName tries to resolve a human-friendly name for a JID
+// string. Empty when none is known — never the bare digits.
+func (c *Client) resolvePreferredName(jid string) string {
+	parsedJID, err := parseJID(jid)
 	if err != nil {
 		return ""
 	}
-
-	// Groups
-	if parsedJID.Server == "g.us" {
-		if info, err := c.WA.GetGroupInfo(context.Background(), parsedJID); err == nil && info.Name != "" {
-			return info.Name
-		}
-		return fmt.Sprintf("Group %s", parsedJID.User)
-	}
-
-	// Contacts
-	if contact, err := c.WA.Store.Contacts.GetContact(context.Background(), parsedJID); err == nil {
-		if contact.FullName != "" {
-			return contact.FullName
-		}
-		if contact.BusinessName != "" {
-			return contact.BusinessName
-		}
-		if contact.PushName != "" {
-			return contact.PushName
-		}
-	}
-
-	return parsedJID.User
+	name, _ := c.resolveName(parsedJID, "")
+	return name
 }

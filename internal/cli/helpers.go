@@ -28,6 +28,29 @@ func WithDB(fn func(*store.DB) error) error {
 	return fn(db)
 }
 
+// WithLocalSession opens the database and the WhatsApp session store
+// WITHOUT connecting — for commands that read what the session already
+// knows (its contact book, its LID map). No socket is opened, no
+// auto-sync runs; `pont sync` is the explicit refresh. The session store
+// does not exist before pairing; commands decide what that means for them.
+func WithLocalSession(fn func(*store.DB, *whatsapp.Client) error) error {
+	if err := EnsureDirectories(); err != nil {
+		return fmt.Errorf("failed to create directories: %w", err)
+	}
+
+	db, err := store.Open(GetMessagesDBPath())
+	if err != nil {
+		return fmt.Errorf("failed to open database: %w", err)
+	}
+	defer db.CloseQuietly()
+
+	client, err := whatsapp.New(db, GetStoreDir(), IsVerbose(), nil)
+	if err != nil {
+		return fmt.Errorf("failed to create client: %w", err)
+	}
+	return fn(db, client)
+}
+
 // WithConnection opens the database, creates a WhatsApp client, verifies authentication,
 // connects to WhatsApp, and runs the provided function.
 // Performs auto-sync if last sync was over 24 hours ago.

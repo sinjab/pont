@@ -191,6 +191,28 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		version: 9,
+		name:    "lid pair provenance (lid_mappings.source + phone lookup index; additive, no row rewritten)",
+		fn: func(db execer) error {
+			// A LID<->phone pair is only as useful as the trust a reader can
+			// place in it. source records where pont learned the pair (a
+			// live message's SenderAlt/RecipientAlt, history sync, a group
+			// participant list, a whois --online check). Rows that predate
+			// this column keep NULL — read as "legacy", never guessed.
+			// Additive only: the fabricated chat shells and stored sender
+			// names are a separate, gated cleanup and are not touched here.
+			if _, err := db.Exec(`ALTER TABLE lid_mappings ADD COLUMN source TEXT`); err != nil {
+				if !strings.Contains(err.Error(), "duplicate column name") {
+					return fmt.Errorf("add lid_mappings.source: %w", err)
+				}
+			}
+			if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_lid_mappings_phone ON lid_mappings(phone)`); err != nil {
+				return fmt.Errorf("create idx_lid_mappings_phone: %w", err)
+			}
+			return nil
+		},
+	},
 }
 
 // migrateDB applies pending migrations, each in its own transaction with

@@ -180,17 +180,11 @@ func (d *DB) CountMessages() (int, error) {
 	return count, err
 }
 
-// StoreLIDMapping stores a LID -> phone/name mapping.
+// StoreLIDMapping stores a LID -> phone/name mapping learned from a group
+// participant list (the historical callers). See StoreLIDPair for the
+// storage rules and the provenance-aware entry point.
 func (d *DB) StoreLIDMapping(lid, phone, name string) error {
-	_, err := d.Messages.Exec(`
-		INSERT INTO lid_mappings (lid, phone, name, updated_at)
-		VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(lid) DO UPDATE SET
-			phone = COALESCE(NULLIF(excluded.phone, ''), phone),
-			name = COALESCE(NULLIF(excluded.name, ''), name),
-			updated_at = CURRENT_TIMESTAMP
-	`, lid, phone, name)
-	return err
+	return d.StoreLIDPair(lid, phone, name, LIDSourceGroupInfo)
 }
 
 // GetLIDMapping retrieves a LID mapping.

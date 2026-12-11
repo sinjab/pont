@@ -898,7 +898,9 @@ func (c *Client) persistOwnSend(id, chatJID, content, mediaType, url, replyToID 
 	if c.WA != nil && c.WA.Store != nil && c.WA.Store.ID != nil {
 		sender = c.WA.Store.ID.User
 	}
-	senderName := c.Store.ResolveSenderName(sender)
+	// Unknown is NULL, never '' — the read side sees through it
+	// (COALESCE(NULLIF(sender_name, ''), l.name)).
+	senderName := nullableName(c.Store.ResolveSenderName(sender))
 	// messages.chat_jid has a FOREIGN KEY to chats(jid) and the store opens
 	// with _foreign_keys=on. A send to a chat not yet in chats (a new
 	// contact, or a phone JID whose thread lives under @lid) would fail the

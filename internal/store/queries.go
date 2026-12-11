@@ -84,7 +84,7 @@ func (d *DB) ListChats(opts ListChatsOptions) ([]Chat, error) {
 func (d *DB) OldestMessageForChat(chatJID string) (Message, error) {
 	query := `
 		SELECT m.id, m.chat_jid, m.sender,
-		       COALESCE(m.sender_name, l.name) as sender_name,
+		       COALESCE(NULLIF(m.sender_name, ''), l.name) as sender_name,
 		       m.content, m.timestamp, m.is_from_me,
 		       m.media_type, m.filename, c.name as chat_name,
 		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded
@@ -124,7 +124,7 @@ func (e *InvalidTimeFilterError) Error() string {
 func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 	query := `
 		SELECT m.id, m.chat_jid, m.sender,
-		       COALESCE(m.sender_name, l.name) as sender_name,
+		       COALESCE(NULLIF(m.sender_name, ''), l.name) as sender_name,
 		       m.content, m.timestamp, m.is_from_me,
 		       m.media_type, m.filename, c.name as chat_name,
 		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded
@@ -181,7 +181,7 @@ func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 func (d *DB) SearchMessages(opts SearchMessagesOptions) ([]Message, error) {
 	query := `
 		SELECT m.id, m.chat_jid, m.sender,
-		       COALESCE(m.sender_name, l.name) as sender_name,
+		       COALESCE(NULLIF(m.sender_name, ''), l.name) as sender_name,
 		       m.content, m.timestamp, m.is_from_me,
 		       m.media_type, m.filename, c.name as chat_name,
 		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded

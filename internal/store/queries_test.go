@@ -8,6 +8,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -309,6 +310,65 @@ func TestSearchMessagesFTSAndFilters(t *testing.T) {
 	if err != nil || len(mediaHits) != 1 || mediaHits[0].ID != "M3" {
 		t.Errorf("type filter on search: %d hits, err=%v", len(mediaHits), err)
 	}
+}
+
+// TestSenderNameEmptyStoredFallsBackToLIDName freezes A4 at all three read
+// sites: pont used to write ” for an unknown sender, and
+// COALESCE(m.sender_name, l.name) then preferred that ” over the name held
+// in lid_mappings — the stored label never showed. ” must read as unknown.
+func TestSenderNameEmptyStoredFallsBackToLIDName(t *testing.T) {
+	db := fixtureDB(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Messages.Exec(q, args...); err != nil {
+			t.Fatalf("fixture exec: %v", err)
+		}
+	}
+	// The group's new oldest row, from the LID sender, stored with ''.
+	exec(`INSERT INTO messages (id, chat_jid, sender, sender_name, content, timestamp, is_from_me)
+		VALUES ('M0', ?, ?, '', 'earliest from lid sender', ?, 0)`, tGroup, tLID, queryFixtureTime(t, "2026-09-29T08:00:00Z"))
+	exec(`UPDATE messages SET sender_name = '' WHERE id = 'M3'`)
+
+	const want = "Kareem Fixture"
+	for _, site := range []struct {
+		name string
+		got  func() (Message, error)
+	}{
+		{"OldestMessageForChat", func() (Message, error) { return db.OldestMessageForChat(tGroup) }},
+		{"SearchMessages", func() (Message, error) {
+			hits, err := db.SearchMessages(SearchMessagesOptions{Query: "earliest"})
+			if err != nil || len(hits) != 1 {
+				return Message{}, fmt.Errorf("search: %d hits, %v", len(hits), err)
+			}
+			return hits[0], nil
+		}},
+	} {
+		msg, err := site.got()
+		if err != nil {
+			t.Fatalf("%s: %v", site.name, err)
+		}
+		if msg.SenderName == nil || *msg.SenderName != want {
+			t.Errorf("%s: sender_name = %v for a row stored with '', want the lid_mappings name %q", site.name, msg.SenderName, want)
+		}
+	}
+	msgs, err := db.ListMessages(ListMessagesOptions{ChatJID: tGroup})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	for _, m := range msgs {
+		if (m.ID == "M0" || m.ID == "M3") && (m.SenderName == nil || *m.SenderName != want) {
+			t.Errorf("ListMessages: %s sender_name = %v for a row stored with '', want %q", m.ID, m.SenderName, want)
+		}
+	}
+}
+
+func queryFixtureTime(t *testing.T, s string) time.Time {
+	t.Helper()
+	tv, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatalf("fixture time %q: %v", s, err)
+	}
+	return tv
 }
 
 func TestGetChatName(t *testing.T) {
