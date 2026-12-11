@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`pont messages --all` lists messages across all chats, newest first.**
+  Pure local read (no network connection or auto-sync) returning the same
+  `Message` row shape as `pont messages <jid>` (`chat_jid`, `chat_name`,
+  sender/LID name fallback, content, timestamp, media, reply fields) with
+  deterministic tie-breaking (`ORDER BY m.timestamp DESC, m.id, m.chat_jid`).
+  Existing filters (`--after`, `--before`, `--timeframe`, `--type`, `--limit`
+  defaulting to 50) all apply, plus mutually exclusive `--groups` (group chats
+  only) and `--no-groups` (one-to-one chats only). Calling `pont messages`
+  without a JID or `--all` — or combining `--all` with a JID, or `--groups`
+  with `--no-groups` — is a usage error (exit 2) that never prints an empty
+  list.
+
 - **`pont status` posts a WhatsApp status (story) from the terminal.**
   `pont status post --file photo.jpg [--caption "…"]` posts an image or
   video status through the same upload lane as `send --file`;

@@ -127,13 +127,15 @@ type ListChatsOptions struct {
 
 // ListMessagesOptions contains options for listing messages.
 type ListMessagesOptions struct {
-	After     string
-	Before    string
-	Timeframe string
-	ChatJID   string
-	Type      string
-	Limit     int
-	Page      int
+	After      string
+	Before     string
+	Timeframe  string
+	ChatJID    string
+	Type       string
+	OnlyGroups bool
+	NoGroups   bool
+	Limit      int
+	Page       int
 }
 
 // SearchMessagesOptions contains options for searching messages.

@@ -125,6 +125,7 @@ func resetFlagGlobals() {
 	resolvedFormat = ""
 
 	chatsQuery, chatsGroups, chatsLimit = "", false, 50
+	messagesAll, messagesGroups, messagesNoGroups = false, false, false
 	messagesLimit, messagesBefore, messagesAfter = 50, "", ""
 	messagesTimeframe, messagesType = "", ""
 	searchChat, searchFrom, searchType = "", "", ""

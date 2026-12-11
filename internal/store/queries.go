@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -120,8 +121,16 @@ func (e *InvalidTimeFilterError) Error() string {
 	return fmt.Sprintf("invalid %s value %q: timestamps must be RFC3339 (e.g. 2026-12-03T01:01:57+04:00)", e.Flag, e.Value)
 }
 
+// ErrMutuallyExclusiveGroupFilters is returned when both OnlyGroups and
+// NoGroups are set on ListMessagesOptions.
+var ErrMutuallyExclusiveGroupFilters = errors.New("OnlyGroups and NoGroups are mutually exclusive")
+
 // ListMessages returns messages matching the given options.
 func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
+	if opts.OnlyGroups && opts.NoGroups {
+		return nil, ErrMutuallyExclusiveGroupFilters
+	}
+
 	query := `
 		SELECT m.id, m.chat_jid, m.sender,
 		       COALESCE(NULLIF(m.sender_name, ''), l.name) as sender_name,
@@ -138,6 +147,14 @@ func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 	if opts.ChatJID != "" {
 		query += " AND m.chat_jid = ?"
 		args = append(args, opts.ChatJID)
+	}
+
+	if opts.OnlyGroups {
+		query += " AND m.chat_jid LIKE '%@g.us'"
+	}
+
+	if opts.NoGroups {
+		query += " AND m.chat_jid NOT LIKE '%@g.us'"
 	}
 
 	if opts.After != "" {
@@ -168,7 +185,7 @@ func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 		}
 	}
 
-	query += " ORDER BY m.timestamp DESC"
+	query += " ORDER BY m.timestamp DESC, m.id, m.chat_jid"
 
 	if opts.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", opts.Limit)

@@ -33,6 +33,7 @@ Run `whatsapp --help` or `whatsapp <command> --help` to discover all options.
 ```bash
 whatsapp chats [--query NAME] [--groups] [--limit N]
 whatsapp messages <JID> [--timeframe today] [--type image] [--limit N]
+whatsapp messages --all [--groups | --no-groups] [--timeframe today] [--after RFC3339] [--before RFC3339] [--type image] [--limit N]   # newest first across all chats (local read)
 whatsapp search "keyword" [--chat JID] [--timeframe this_week]
 ```
 
@@ -123,3 +124,4 @@ whatsapp auth logout    # Clear session
 
 - 0 = Success
 - 1 = General error (check stderr)
+- 2 = Usage error (missing/invalid arguments, flags, or RFC3339 timestamps)

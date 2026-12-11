@@ -118,9 +118,16 @@ pont messages <jid> --timeframe today
 pont messages <jid> --type image
 pont messages <jid> --after 2026-12-03T01:01:57+04:00
 pont messages <jid> --after 2026-12-03T01:01:57+04:00 --before 2026-12-03T23:59:59+04:00
+pont messages --all           # All chats newest first (local read, default limit 50)
+pont messages --all --groups  # Group chats only (--no-groups for one-to-one only)
+pont messages --all --timeframe today --type image
 ```
 
-Window bounds `--after` / `--before` (inclusive) take RFC3339 timestamps —
+Pass either a chat `<jid>` or `--all` (newest first across all chats,
+deterministic tie-break by message ID, pure local read with no connection or
+auto-sync); calling `pont messages` with neither — or combining `--all` with a
+`<jid>`, or `--groups` with `--no-groups` — is a usage error (exit 2). Window
+bounds `--after` / `--before` (inclusive) take RFC3339 timestamps —
 `2026-12-03T01:01:57+04:00` is a full example. A value that does not parse
 is a usage error (exit 2), never a silently-unfiltered query. Default output
 (`--format json`) is one pretty-printed JSON array: parse the whole stdout

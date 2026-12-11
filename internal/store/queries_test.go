@@ -214,6 +214,114 @@ func TestListMessagesFiltersAndWindow(t *testing.T) {
 	}
 }
 
+// TestListMessagesEqualTimestampDeterministic verifies that equal-timestamp
+// messages across chats come back in deterministic m.id order independent of
+// insertion order (ORDER BY m.timestamp DESC, m.id).
+func TestListMessagesEqualTimestampDeterministic(t *testing.T) {
+	tiedAt := queryFixtureTime(t, "2026-10-05T12:00:00Z")
+	type row struct {
+		id, chat string
+	}
+	makeDB := func(rows []row) *DB {
+		t.Helper()
+		db, err := Open(filepath.Join(t.TempDir(), "messages.db"))
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { db.CloseQuietly() })
+		if _, err := db.Messages.Exec(`INSERT INTO chats (jid, name) VALUES (?, ?), (?, ?)`,
+			"15550100001@s.whatsapp.net", "Alice Demo", "120363000555000001@g.us", "Alpha Group"); err != nil {
+			t.Fatalf("insert chats: %v", err)
+		}
+		for _, r := range rows {
+			if _, err := db.Messages.Exec(
+				`INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) VALUES (?,?,?,?,?,0)`,
+				r.id, r.chat, "15550100001@s.whatsapp.net", "tie", tiedAt); err != nil {
+				t.Fatalf("insert %s: %v", r.id, err)
+			}
+		}
+		return db
+	}
+
+	dbFwd := makeDB([]row{
+		{"ID-A", "120363000555000001@g.us"},
+		{"ID-B", "15550100001@s.whatsapp.net"},
+		{"ID-Z", "120363000555000001@g.us"},
+	})
+	dbRev := makeDB([]row{
+		{"ID-Z", "120363000555000001@g.us"},
+		{"ID-B", "15550100001@s.whatsapp.net"},
+		{"ID-A", "120363000555000001@g.us"},
+	})
+
+	for name, db := range map[string]*DB{"forward": dbFwd, "reverse": dbRev} {
+		msgs, err := db.ListMessages(ListMessagesOptions{})
+		if err != nil {
+			t.Fatalf("%s: ListMessages: %v", name, err)
+		}
+		if got := strings.Join(msgIDs(msgs), " "); got != "ID-A ID-B ID-Z" {
+			t.Errorf("%s: order = [%s], want [ID-A ID-B ID-Z]", name, got)
+		}
+	}
+}
+
+// TestListMessagesGroupFilters pins OnlyGroups / NoGroups partitioning across
+// direct phone JIDs, direct LID chats, and @g.us groups, plus mutual exclusion.
+func TestListMessagesGroupFilters(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "messages.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.CloseQuietly() })
+
+	const (
+		directPhone = "15550100001@s.whatsapp.net"
+		directLID   = "90055500000001@lid"
+		groupChat   = "120363000555000001@g.us"
+	)
+	for _, c := range []struct{ jid, name string }{
+		{directPhone, "Alice Demo"},
+		{directLID, "Bob Demo"},
+		{groupChat, "Alpha Group"},
+	} {
+		if _, err := db.Messages.Exec(`INSERT INTO chats (jid, name) VALUES (?, ?)`, c.jid, c.name); err != nil {
+			t.Fatalf("insert chat %s: %v", c.jid, err)
+		}
+	}
+	for _, m := range []struct{ id, chat, ts string }{
+		{"G1", directPhone, "2026-10-05T10:01:00Z"},
+		{"G2", groupChat, "2026-10-05T10:02:00Z"},
+		{"G3", directLID, "2026-10-05T10:03:00Z"},
+		{"G4", groupChat, "2026-10-05T10:04:00Z"},
+	} {
+		if _, err := db.Messages.Exec(
+			`INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) VALUES (?,?,?,?,?,0)`,
+			m.id, m.chat, m.chat, "msg "+m.id, queryFixtureTime(t, m.ts)); err != nil {
+			t.Fatalf("insert %s: %v", m.id, err)
+		}
+	}
+
+	groups, err := db.ListMessages(ListMessagesOptions{OnlyGroups: true})
+	if err != nil {
+		t.Fatalf("OnlyGroups: %v", err)
+	}
+	if got := strings.Join(msgIDs(groups), " "); got != "G4 G2" {
+		t.Errorf("OnlyGroups = [%s], want [G4 G2]", got)
+	}
+
+	noGroups, err := db.ListMessages(ListMessagesOptions{NoGroups: true})
+	if err != nil {
+		t.Fatalf("NoGroups: %v", err)
+	}
+	if got := strings.Join(msgIDs(noGroups), " "); got != "G3 G1" {
+		t.Errorf("NoGroups = [%s], want [G3 G1]", got)
+	}
+
+	if msgs, err := db.ListMessages(ListMessagesOptions{OnlyGroups: true, NoGroups: true}); err == nil {
+		t.Errorf("OnlyGroups + NoGroups must error, got nil (rows=%v)", msgIDs(msgs))
+	}
+}
+
 // TestListMessagesTimeFilterPerFlag covers each window bound alone; the
 // both-bounds window is already frozen by TestListMessagesFiltersAndWindow.
 func TestListMessagesTimeFilterPerFlag(t *testing.T) {
