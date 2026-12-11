@@ -83,14 +83,28 @@ passes (`scripts/smoke-test.sh` on the dedicated smoke device — green CI canno
 see the WhatsApp network). Pont core's watch JSONL envelope is contract-frozen by
 `internal/cli/watch_envelope_test.go` goldens (regenerate deliberately with
 `go test -tags sqlite_fts5 ./internal/cli/ -update`).
-Argument/flag validation in pont core exits 2 (`internal/cli/exit.go`): errors
-returned before `RunE` and `&usageError`-wrapped errors (bad `--after`/`--before`/
-`--timeframe`, mutually exclusive flags). In-process Cobra CLI tests: every
-package-level flag variable in `internal/cli/` must be reset in
-`resetFlagGlobals()` (`internal/cli/contract_test.go`) or values leak across
-tests. Pont core `messages.timestamp` is written by `internal/whatsapp/sync.go`
-as `time.Unix(...)` (local offset), so time-window tests must bind local-time
-values, not `.UTC()` (SQLite compares the stored text).
+- **Identities are never resolved by digits.** A LID mapping is read only through a
+  LID address or a verified pair (`internal/whatsapp/identity.go`); the read-side join
+  applies only to rows that state a LID (`lidNameJoin`, `internal/store/queries.go`).
+- **A command that connects only to look something up** uses `WithConnectionNoSync`
+  (no auto-sync, no chat-name backfill).
+- **Usage errors exit 2** (`internal/cli/exit.go`): errors returned before `RunE` and
+  `&usageError`-wrapped errors (bad `--after`/`--before`/`--timeframe`, mutually
+  exclusive flags).
+- **In-process Cobra CLI tests:** reset every package-level flag variable in
+  `resetFlagGlobals()` (`internal/cli/contract_test.go`) AND the cobra-owned flag
+  values (`resetAllCommandFlags()` — the implicit `--help` stays set otherwise), as
+  `runMessagesCmd` / `runFixtureCmd` do.
+- **Timestamps:** pont core `messages.timestamp` is stored as TEXT in the machine's
+  UTC offset (`time.Unix(...)` in `internal/whatsapp/sync.go`) and compared/ordered
+  as an instant (`julianday()` on both sides, `internal/store/queries.go`); a
+  time-window test may bind any offset and should include a mixed-offset case
+  (`internal/store/queries_offset_test.go`).
+- **This machine / fixtures:** in the DSH sandbox the default GOCACHE is not
+  writable — run go with `GOCACHE=teams/dev-state/gocache`. Fixtures are synthetic
+  (reserved NANP 555-0100–0199, fake LIDs, invented names); `internal/store/hygiene_test.go`
+  fails on the known leaks — add new name patterns as `\x{...}` escapes so the public
+  test file never republishes them.
 
 **teams:** the `teams/` module must not touch the live teams-cli installation or its
 runtime state (`~/.local/bin/teams-cli`, `~/.teams-cli/`) and must make no
