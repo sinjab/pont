@@ -125,7 +125,7 @@ var migrations = []migration{
 			// Contact cards arrived as content "👤 <display name>" only —
 			// the raw vCard body (with the shared phone numbers) was
 			// dropped at ingest, so a card's number was unreachable from
-			// the store (proven Oct 26 2026: Haytham's writer card had to
+			// the store (proven Oct 26 2026: a contact's writer card had to
 			// be read off the phone). vcard persists the protocol's own
 			// vCard payload verbatim; the display line stays in content.
 			// New records only — legacy rows keep NULL and heal on

@@ -31,22 +31,35 @@ is never invented.
   pont whois +12025550102
   pont whois 987600000101@lid
 
---online also asks WhatsApp (this connects):
+--online also asks WhatsApp. This connects, but only to ask: it starts no sync
+(not the 24h auto-sync) and runs no chat-name backfill.
   IsOnWhatsApp        registered? plus the verified business name
-  GetUserInfo         status text, picture id, linked devices, LID
+  GetUserInfo         status text, picture id, linked devices, LID; skipped
+                      when IsOnWhatsApp says the number is not registered
   GetBusinessProfile  address, email, categories (business accounts only)
-  --save-avatar DIR   with --online: the profile picture as DIR/<number>.jpg
+  --save-avatar DIR   with --online: the profile picture as DIR/<number>.jpg;
+                      an error if the number is not on WhatsApp or has no picture
 
-Online calls write to the ID map in the session store: IsOnWhatsApp and
-GetUserInfo both learn LID<->phone pairs, so an online report can teach
-later offline ones.`,
+What --online writes, exactly:
+  lid_mappings   every LID<->phone pair the answers state, with its source
+                 (is_on_whatsapp or user_info) — pont's ID map, in messages.db
+  the ID map in the session store (session.db)
+                 the same pairs, only where whatsmeow's own LID map does not
+                 know the LID yet
+  DIR/<number>.jpg
+                 only with --save-avatar
+Beyond those pairs, nothing else is recorded by the lookup itself. As with
+any connected command, messages WhatsApp delivers while pont is connected are
+ingested into the message store.
+
+An online report can teach later offline ones: both stores are read offline.`,
 	Args: validateWhoIs,
 	RunE: runWhoIs,
 }
 
 func init() {
 	rootCmd.AddCommand(whoisCmd)
-	whoisCmd.Flags().BoolVar(&whoisOnline, "online", false, "Also ask WhatsApp (connects): registration, profile, business profile")
+	whoisCmd.Flags().BoolVar(&whoisOnline, "online", false, "Also ask WhatsApp (connects without syncing): registration, profile, business profile; records the LID<->phone pairs it learns")
 	whoisCmd.Flags().StringVar(&whoisSaveAvatar, "save-avatar", "", "With --online: store the profile picture as DIR/<number>.jpg")
 }
 
@@ -70,10 +83,11 @@ type whoisLooker interface {
 }
 
 // withWhoIsLookup hands the command its client: a live connection only for
-// --online, otherwise the local session store.
+// --online — a lookup connection, which starts no sync and runs no
+// chat-name backfill — otherwise the local session store.
 var withWhoIsLookup = func(online bool, fn func(whoisLooker) error) error {
 	if online {
-		return WithConnection(func(_ *store.DB, client *whatsapp.Client) error { return fn(client) })
+		return WithConnectionNoSync(func(_ *store.DB, client *whatsapp.Client) error { return fn(client) })
 	}
 	return WithLocalSession(func(_ *store.DB, client *whatsapp.Client) error { return fn(client) })
 }

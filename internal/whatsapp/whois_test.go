@@ -10,6 +10,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -146,8 +148,8 @@ func TestWhoIsRejectsGroupsAndNonAddresses(t *testing.T) {
 func TestWhoIsOfflineUnknownNumberIsAnHonestEmptyReport(t *testing.T) {
 	c := newSessionClient(t)
 	forbidOnline(t, c)
-	res := whoisOK(t, c, "+1202555099", WhoIsOptions{})
-	if res.JID != "1202555099@s.whatsapp.net" || res.PhoneNumber != "1202555099" || res.LID != "" || res.Name != "" ||
+	res := whoisOK(t, c, "+12025550199", WhoIsOptions{})
+	if res.JID != "12025550199@s.whatsapp.net" || res.PhoneNumber != "12025550199" || res.LID != "" || res.Name != "" ||
 		res.Pair != nil || res.PNUnmapped || res.MessageCount != 0 || len(res.SharedGroups) != 0 {
 		t.Fatalf("unknown number report = %+v", res)
 	}
@@ -201,8 +203,12 @@ func TestWhoIsOnlineAddsRegistrationAndProfile(t *testing.T) {
 	if res.Status != "open most days" || res.PictureID != "pic-1" || res.LID != idPeerLIDJID.String() {
 		t.Fatalf("profile: %+v", res)
 	}
-	if len(res.Devices) != 2 || res.Devices[0] != idPeerJID.String() || res.Devices[1] != secondDevice.String() {
-		t.Fatalf("devices = %v", res.Devices)
+	// devices is a sorted set: the phone address's own entry and the second
+	// device, in JID order whatever order the answers came in.
+	wantDevices := []string{idPeerJID.String(), secondDevice.String()}
+	sort.Strings(wantDevices)
+	if !reflect.DeepEqual(res.Devices, wantDevices) {
+		t.Fatalf("devices = %v, want the sorted set %v", res.Devices, wantDevices)
 	}
 	// A verified name means a business account: its profile is fetched.
 	if askedBusiness != idPeerJID || res.Business == nil {

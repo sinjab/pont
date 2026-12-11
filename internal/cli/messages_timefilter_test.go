@@ -17,9 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
-
 	"github.com/sinjab/pont/internal/store"
 )
 
@@ -30,16 +27,12 @@ import (
 func runMessagesCmd(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
 	resetFlagGlobals()
-	// Cobra keeps per-flag Changed state across in-process Executes; mirror
-	// process-per-command semantics (same reset as runReceiptCommand).
-	var resetChanged func(*cobra.Command)
-	resetChanged = func(cmd *cobra.Command) {
-		cmd.Flags().VisitAll(func(flag *pflag.Flag) { flag.Changed = false })
-		for _, child := range cmd.Commands() {
-			resetChanged(child)
-		}
-	}
-	resetChanged(rootCmd)
+	// Cobra keeps per-flag Changed state AND cobra-owned flag values across
+	// in-process Executes; mirror process-per-command semantics (the same
+	// resets as runAtDir). The value reset matters for flags no package
+	// variable holds: a `--help` run leaves the command's implicit help flag
+	// set, and every later run through this helper would print help.
+	resetAllCommandFlags()
 	t.Cleanup(resetFlagGlobals)
 
 	oldOut, oldErr := os.Stdout, os.Stderr

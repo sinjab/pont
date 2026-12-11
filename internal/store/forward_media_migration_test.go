@@ -12,7 +12,8 @@ import (
 // fresh writes round-trip. Forwards read direct_path to re-send the
 // protocol's OWN signed reference — synthesizing it from the URL strips
 // the ?oh= auth token and produces an undownloadable reference for
-// directPath-first clients (proven Oct 25 2026, the Basem «ما فتح» case).
+// directPath-first clients (proven Oct 25 2026, a contact's «ما فتح» case:
+// "it did not open").
 func TestMigrationV5MediaReferenceColumns(t *testing.T) {
 	dir := t.TempDir()
 	db := openT(t, filepath.Join(dir, "m.db"))

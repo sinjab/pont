@@ -33,7 +33,7 @@ Run `whatsapp --help` or `whatsapp <command> --help` to discover all options.
 ```bash
 whatsapp chats [--query NAME] [--groups] [--limit N]
 whatsapp messages <JID> [--timeframe today] [--type image] [--limit N]
-whatsapp messages --all [--groups | --no-groups] [--timeframe today] [--after RFC3339] [--before RFC3339] [--type image] [--limit N]   # newest first across all chats (local read)
+whatsapp messages --all [--groups | --no-groups] [--timeframe today] [--after RFC3339] [--before RFC3339] [--type image] [--limit N]   # newest first across all chats (local read); --no-groups = direct chats only (@s.whatsapp.net / @lid threads)
 whatsapp search "keyword" [--chat JID] [--timeframe this_week]
 ```
 
@@ -59,7 +59,7 @@ whatsapp groups leave <JID>
 
 ```bash
 whatsapp contacts [--query NAME] [--sync]
-whatsapp whois <phone|jid> [--online] [--save-avatar DIR]   # who is behind a number; offline by default
+whatsapp whois <phone|jid> [--online] [--save-avatar DIR]   # who is behind a number; offline by default (--online connects without syncing, records the LID↔phone pairs it learns)
 whatsapp alias [JID NAME] [--remove]                        # deprecated: use your contact store + whois
 whatsapp download <MSG_ID> --chat <JID>
 whatsapp export <JID> [--output file.json]
@@ -89,7 +89,7 @@ Use `whatsapp chats` to look up JIDs.
 
 | Field      | Format                                     |
 | ---------- | ------------------------------------------ |
-| timestamp    | ISO8601 UTC (e.g., `2025-12-15T10:30:00Z`) |
+| timestamp    | ISO8601 with its UTC offset (e.g., `2025-12-15T10:30:00Z`, `2026-12-03T01:01:57+04:00`). `--after`/`--before` take any offset and are compared as instants. |
 | jid          | WhatsApp JID (see JID Types above)         |
 | is_from_me   | boolean                                    |
 | is_forwarded | optional boolean: `true` forwarded, `false` original (protocol ContextInfo.IsForwarded); absent = pre-v7 legacy row |

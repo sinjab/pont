@@ -17,7 +17,7 @@ const syncCompletionSettleDelay = 5 * time.Second
 
 // registerHandlers registers event handlers for WhatsApp events.
 func (c *Client) registerHandlers() {
-	c.WA.AddEventHandler(func(evt interface{}) {
+	c.handleEvent = func(evt interface{}) {
 		switch v := evt.(type) {
 		case *events.Message:
 			c.handleMessage(v)
@@ -29,11 +29,11 @@ func (c *Client) registerHandlers() {
 			// Check if sync is complete (progress == 100)
 			if v.Data != nil && v.Data.Progress != nil && *v.Data.Progress >= 100 {
 				c.Logger.Info("history sync complete")
-				c.backfillChatNames()
+				c.backfillChatNamesIfEnabled()
 				c.signalSyncCompleteAfterSettleDelay()
 			}
 		case *events.OfflineSyncCompleted:
-			c.backfillChatNames()
+			c.backfillChatNamesIfEnabled()
 			count, _ := c.Store.CountMessages()
 			if count > 0 {
 				c.signalSyncCompleteAfterSettleDelay()
@@ -62,7 +62,17 @@ func (c *Client) registerHandlers() {
 		case *events.LoggedOut:
 			c.Logger.Warn("logged out of WhatsApp")
 		}
-	})
+	}
+	c.WA.AddEventHandler(c.handleEvent)
+}
+
+// backfillChatNamesIfEnabled runs backfillChatNames unless the connection
+// opted out (DisableChatNameBackfill).
+func (c *Client) backfillChatNamesIfEnabled() {
+	if c.skipChatNameBackfill.Load() {
+		return
+	}
+	c.backfillChatNames()
 }
 
 // notifyPairResult delivers a pairing outcome without ever blocking the

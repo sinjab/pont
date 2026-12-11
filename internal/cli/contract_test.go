@@ -114,7 +114,9 @@ func buildFixtureStore(t *testing.T) string {
 // resetFlagGlobals mirrors process-per-command semantics: cobra binds flags
 // to package globals once at init, so in-process Executes otherwise leak the
 // previous invocation's flags (e.g. --fields) into later commands — a class
-// production never sees (fresh process each run).
+// production never sees (fresh process each run). Every package-level flag
+// variable in this package belongs here; a new flag that is missing shows
+// up as a later test seeing an earlier invocation's value.
 func resetFlagGlobals() {
 	formatFlag, fieldsFlag = "", ""
 	jqExpr = ""
@@ -134,6 +136,9 @@ func resetFlagGlobals() {
 	journalDB, seqMode = nil, false
 	watchSocket, watchOnMessage = "", ""
 	watchSock = nil
+	whoisOnline, whoisSaveAvatar = false, ""
+	contactsQuery, contactsSync = "", false
+	aliasRemove = false
 }
 
 // runFixtureCmd executes the root command in-process against the fixture
@@ -141,6 +146,7 @@ func resetFlagGlobals() {
 func runFixtureCmd(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	resetFlagGlobals()
+	resetAllCommandFlags() // also cobra-owned flag values (the implicit --help), see runMessagesCmd
 	oldOut, oldErr := os.Stdout, os.Stderr
 	rOut, wOut, err := os.Pipe()
 	if err != nil {

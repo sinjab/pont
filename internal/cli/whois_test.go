@@ -180,9 +180,9 @@ func TestWhoisOfflineFormats(t *testing.T) {
 		t.Errorf("--jq .name: %q (%v)", out, err)
 	}
 
-	m := whoisJSON(t, dir, "+1202555099")
-	wantField(t, m, "jid", "1202555099@s.whatsapp.net")
-	wantField(t, m, "phone_number", "1202555099")
+	m := whoisJSON(t, dir, "+12025550199")
+	wantField(t, m, "jid", "12025550199@s.whatsapp.net")
+	wantField(t, m, "phone_number", "12025550199")
 	wantField(t, m, "message_count", 0)
 	wantAbsent(t, m, "lid", "name", "pair", "pn_unmapped", "shared_groups", "last_message_time")
 }

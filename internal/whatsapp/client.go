@@ -53,6 +53,14 @@ type Client struct {
 	postPairConnected chan struct{} // Sticky: set on every events.Connected; gates the post-pair reconnect
 	paired            atomic.Bool   // True once PairSuccess has fired
 
+	// handleEvent is the whatsmeow event handler (connection.go); kept so
+	// a test can dispatch an event through the real handler.
+	handleEvent func(evt interface{})
+	// skipChatNameBackfill is set for a lookup-only connection
+	// (DisableChatNameBackfill): the history-sync handlers then do not run
+	// backfillChatNames.
+	skipChatNameBackfill atomic.Bool
+
 	syncCompleteMu    sync.Mutex
 	syncCompleteTimer *time.Timer
 	backfillMu        sync.Mutex
@@ -171,6 +179,15 @@ func sweepStalePairingRow(path string, logger *slog.Logger) {
 	}
 }
 
+// DisableChatNameBackfill turns off the pass that rewrites unnamed chat
+// labels after a history sync (backfillChatNames). For a connection that is
+// only a lookup (`whois --online`): what the server pushes while it is
+// connected is still ingested, but the store's chat rows are not rewritten.
+// Call it before connecting.
+func (c *Client) DisableChatNameBackfill() {
+	c.skipChatNameBackfill.Store(true)
+}
+
 // IsAuthenticated returns true if there's a stored session.
 func (c *Client) IsAuthenticated() bool {
 	return c.WA.Store.ID != nil
@@ -251,7 +268,13 @@ func (c *Client) getChatName(chatJID string, conv *waHistorySync.Conversation) s
 	if name, _ := c.resolveName(parseJIDOrEmpty(chatJID), ""); name != "" {
 		return name
 	}
-	return chatJID[:strings.LastIndex(chatJID, "@")]
+	// The user part is everything before the last "@". An address without
+	// one has no server to cut and must not panic: the whole string is
+	// its user part.
+	if i := strings.LastIndex(chatJID, "@"); i >= 0 {
+		return chatJID[:i]
+	}
+	return chatJID
 }
 
 // namedOrEmpty returns s when it is a real name, else "".

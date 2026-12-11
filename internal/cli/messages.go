@@ -29,7 +29,11 @@ var messagesCmd = &cobra.Command{
 
 Use 'pont chats' to find a chat JID, or pass --all for a cross-chat feed.
 Filter cross-chat results with --groups (group chats only) or --no-groups
-(one-to-one chats only); the two flags are mutually exclusive.
+(direct chats only); the two flags are mutually exclusive.
+
+--no-groups means direct chats only: threads addressed as <phone>@s.whatsapp.net
+or <lid>@lid. It leaves out everything else — groups, your own status thread
+(status@broadcast), broadcast lists and newsletters/channels.
 
 Timeframe presets: last_hour, today, yesterday, last_3_days, this_week, last_week, this_month
 
@@ -45,7 +49,7 @@ func init() {
 	rootCmd.AddCommand(messagesCmd)
 	messagesCmd.Flags().BoolVar(&messagesAll, "all", false, "List messages across all chats (newest first)")
 	messagesCmd.Flags().BoolVar(&messagesGroups, "groups", false, "Show messages from group chats only")
-	messagesCmd.Flags().BoolVar(&messagesNoGroups, "no-groups", false, "Show messages from direct (one-to-one) chats only")
+	messagesCmd.Flags().BoolVar(&messagesNoGroups, "no-groups", false, "Show messages from direct chats only (@s.whatsapp.net and @lid threads; no groups, status@broadcast, broadcast lists or newsletters)")
 	messagesCmd.Flags().IntVar(&messagesLimit, "limit", 50, "Maximum number of messages")
 	messagesCmd.Flags().StringVar(&messagesBefore, "before", "", "Messages before timestamp (RFC3339, e.g. 2026-12-03T01:01:57+04:00)")
 	messagesCmd.Flags().StringVar(&messagesAfter, "after", "", "Messages after timestamp (RFC3339, e.g. 2026-12-03T01:01:57+04:00)")

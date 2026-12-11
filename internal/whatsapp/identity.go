@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"fmt"
+	"sort"
 	"unicode"
 
 	"go.mau.fi/whatsmeow/types"
@@ -91,7 +92,9 @@ func (c *Client) contact(jid types.JID) (types.ContactInfo, bool) {
 // LookupIdentity resolves both addresses of the account jid belongs to from
 // local state only: the whatsmeow LID map, then pont's lid_mappings. An
 // address with no stored counterpart stays unknown — nothing is inferred.
-// Either returned JID may be empty.
+// Either returned JID may be empty: a phone number whose LID is contested
+// (several LIDs claim it and the session map is silent) resolves to no
+// LID at all.
 func (c *Client) LookupIdentity(jid types.JID) (pn, lid types.JID) {
 	id := c.lookupIdentity(jid, types.EmptyJID)
 	return id.pn, id.lid
@@ -126,7 +129,10 @@ func (c *Client) lookupIdentity(jid, alt types.JID) identity {
 		}
 	}
 	if !id.pn.IsEmpty() && id.lid.IsEmpty() {
-		if pairs := c.Store.LIDPairsForPhone(id.pn.User); len(pairs) > 0 {
+		// pont's table answers only when the session map is silent, and only
+		// an UNCONTESTED claim counts: when several LIDs claim the phone,
+		// none of them is picked (whois lists them as conflicts).
+		if pairs := c.Store.LIDPairsForPhone(id.pn.User); len(pairs) == 1 {
 			if lid, err := types.ParseJID(pairs[0].LID); err == nil {
 				id.lid = lid.ToNonAD()
 			}
@@ -178,18 +184,40 @@ func (f ContactFields) Name() (name, source string) {
 }
 
 // ContactFieldsOf merges the contact-store records held for an identity's
-// addresses. Either address may be empty.
+// addresses, the phone address first. Either address may be empty. isName
+// is applied to each address BEFORE the two are chosen between: a
+// digits-only FullName on the phone address (an entry saved under its own
+// number) must not hide the real name stored on the LID — and the same
+// for the first, push and business names.
 func (c *Client) ContactFieldsOf(pn, lid types.JID) ContactFields {
 	var fields ContactFields
 	for _, jid := range (identity{pn: pn, lid: lid}).jids() {
 		info, _ := c.contact(jid)
-		fields.FullName = firstNonEmpty(fields.FullName, info.FullName)
-		fields.FirstName = firstNonEmpty(fields.FirstName, info.FirstName)
-		fields.PushName = firstNonEmpty(fields.PushName, info.PushName)
-		fields.BusinessName = firstNonEmpty(fields.BusinessName, info.BusinessName)
+		fields.FullName = firstNonEmpty(fields.FullName, namedOrEmpty(info.FullName))
+		fields.FirstName = firstNonEmpty(fields.FirstName, namedOrEmpty(info.FirstName))
+		fields.PushName = firstNonEmpty(fields.PushName, namedOrEmpty(info.PushName))
+		fields.BusinessName = firstNonEmpty(fields.BusinessName, namedOrEmpty(info.BusinessName))
 		fields.RedactedPhone = firstNonEmpty(fields.RedactedPhone, info.RedactedPhone)
 	}
 	return fields
+}
+
+// IsPhoneServer reports whether a JID server addresses a phone-number
+// account (the current server, or its legacy name).
+func IsPhoneServer(server string) bool {
+	return server == types.DefaultUserServer || server == types.LegacyUserServer
+}
+
+// SortAddressRows orders contact-store rows for a deterministic merge:
+// phone rows first, then lexicographically by JID. The store iterates in
+// random order; nothing downstream may depend on it.
+func SortAddressRows(jids []types.JID) {
+	sort.Slice(jids, func(i, j int) bool {
+		if pi, pj := IsPhoneServer(jids[i].Server), IsPhoneServer(jids[j].Server); pi != pj {
+			return pi
+		}
+		return jids[i].String() < jids[j].String()
+	})
 }
 
 // AllContacts returns the session's contact rows — a local read of the
@@ -269,21 +297,30 @@ func (c *Client) resolveNameWithAlt(jid, alt types.JID, eventPushName string) (s
 		return fields.BusinessName, NameSourceBusiness
 	}
 	if c.Store != nil {
-		if _, name, found := c.Store.GetLIDMapping(jid.User); found && isName(name) {
-			return name, NameSourceStored
+		// The stored-name tier is keyed by LID, so it is read through a
+		// LID address only: the sender's when it is one, else the LID of
+		// its VERIFIED pair. Never through a phone number's digits — they
+		// can equal somebody else's LID.
+		if lid := id.lid; !lid.IsEmpty() {
+			if _, name, found := c.Store.GetLIDMapping(lid.User); found && isName(name) {
+				return name, NameSourceStored
+			}
 		}
 	}
 	return "", ""
 }
 
 // recordIdentityHints keeps the identity evidence a live message carries:
-// the sender's other address (or, for own sends, the peer's), and the
-// sender's push name.
+// the sender's other address, the recipient's (for own sends, the peer's),
+// and the sender's push name. The two addresses are independent evidence
+// and both are recorded — a message can carry both at once (whatsmeow
+// fills SenderAlt with the sender's own LID on any phone-JID sender, own
+// sends included), and dropping one lost a pair the other did not state.
 func (c *Client) recordIdentityHints(info types.MessageInfo) {
-	switch {
-	case !info.SenderAlt.IsEmpty() && !info.Sender.IsEmpty():
+	if !info.SenderAlt.IsEmpty() && !info.Sender.IsEmpty() {
 		c.recordLIDPair(info.SenderAlt, info.Sender, store.LIDSourceMessageAlt)
-	case !info.RecipientAlt.IsEmpty() && !info.Chat.IsEmpty():
+	}
+	if !info.RecipientAlt.IsEmpty() && !info.Chat.IsEmpty() {
 		c.recordLIDPair(info.RecipientAlt, info.Chat, store.LIDSourceMessageAlt)
 	}
 	c.storePushName(info.Sender, info.PushName)

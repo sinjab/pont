@@ -26,11 +26,15 @@ const maxAvatarBytes = 20 << 20
 
 // WhoIsOptions controls what `whois` does beyond the offline report.
 type WhoIsOptions struct {
-	// Online asks WhatsApp (connects): registration, profile, business
-	// profile, and the picture when SaveAvatarDir is set. Writes to the ID map.
+	// Online asks WhatsApp (connects, but starts no sync and runs no
+	// chat-name backfill): registration, profile, business profile, and
+	// the picture when SaveAvatarDir is set. It writes the LID<->phone
+	// pairs the answers state to pont's lid_mappings and, where it does
+	// not know the LID yet, to the session store's ID map.
 	Online bool
 	// SaveAvatarDir, with Online, stores the profile picture as
-	// DIR/<phone or LID user>.jpg.
+	// DIR/<phone or LID user>.jpg. A number that is not on WhatsApp, or
+	// has no picture, is an error — never a silent no-op.
 	SaveAvatarDir string
 }
 
@@ -66,7 +70,7 @@ type WhoIsResult struct {
 	LastMessageTime *time.Time `json:"last_message_time,omitempty"`
 	SharedGroups    []string   `json:"shared_groups,omitempty"`
 
-	// --online only.
+	// --online only. Devices is the linked devices as a sorted set of JIDs.
 	OnWhatsApp   *bool          `json:"on_whatsapp,omitempty"`
 	VerifiedName string         `json:"verified_name,omitempty"`
 	Status       string         `json:"status,omitempty"`
@@ -244,6 +248,9 @@ func (c *Client) whoIsPair(id identity) (*store.LIDPair, []store.LIDPair) {
 // name), the profile, the business profile of business accounts, and with
 // SaveAvatarDir the picture. Every answer that states a pair is recorded
 // like any other evidence; whatsmeow writes the same pairs to its own map.
+// The output never depends on the order of a Go map: the profile answers
+// are read in the order the addresses were asked (phone, then LID), and
+// the device list is a sorted set.
 func (c *Client) whoIsOnline(ctx context.Context, id identity, res *WhoIsResult, opts WhoIsOptions) error {
 	if !id.pn.IsEmpty() {
 		answers, err := c.isOnWhatsApp(ctx, []string{"+" + id.pn.User})
@@ -259,20 +266,52 @@ func (c *Client) whoIsOnline(ctx context.Context, id identity, res *WhoIsResult,
 			c.recordLIDPair(a.JID, a.PhoneNumber, store.LIDSourceIsOnWhatsApp)
 		}
 	}
-	infos, err := c.getUserInfo(ctx, id.jids())
+	// IsOnWhatsApp said the number is not registered: there is no account
+	// to profile, no business profile and no picture. The lookups are
+	// skipped rather than asked of a number that has nothing to answer.
+	if res.OnWhatsApp != nil && !*res.OnWhatsApp {
+		if opts.SaveAvatarDir != "" {
+			return fmt.Errorf("%s is not on WhatsApp: there is no profile picture to save", res.JID)
+		}
+		return nil
+	}
+	asked := id.jids() // the phone address first, then the LID
+	infos, err := c.getUserInfo(ctx, asked)
 	if err != nil {
 		return fmt.Errorf("profile lookup failed: %w", err)
 	}
-	for jid, info := range infos {
+	devices := map[string]bool{}
+	read := func(jid types.JID, info types.UserInfo) {
 		res.Status = firstNonEmpty(res.Status, info.Status)
 		res.PictureID = firstNonEmpty(res.PictureID, info.PictureID)
 		for _, device := range info.Devices {
-			res.Devices = append(res.Devices, device.String())
+			devices[device.String()] = true
 		}
 		if !info.LID.IsEmpty() {
 			c.recordLIDPair(info.LID, jid, store.LIDSourceUserInfo)
 		}
 	}
+	// The addresses that were asked for, in order; then any answer keyed by
+	// an address pont did not ask for, in JID order — never map order.
+	for _, jid := range asked {
+		if info, ok := infos[jid]; ok {
+			read(jid, info)
+			delete(infos, jid)
+		}
+	}
+	extra := make([]types.JID, 0, len(infos))
+	for jid := range infos {
+		extra = append(extra, jid)
+	}
+	sort.Slice(extra, func(i, j int) bool { return extra[i].String() < extra[j].String() })
+	for _, jid := range extra {
+		read(jid, infos[jid])
+	}
+	res.Devices = res.Devices[:0]
+	for device := range devices {
+		res.Devices = append(res.Devices, device)
+	}
+	sort.Strings(res.Devices)
 	if res.BusinessName != "" || res.VerifiedName != "" {
 		profile, err := c.getBusinessProfile(ctx, id.primary())
 		if err != nil {

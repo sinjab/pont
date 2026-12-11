@@ -7,14 +7,16 @@ import (
 
 // TestParseVCardPhones covers the read-time phone extraction from
 // stored contact-card vcards. The item-prefixed waid shape is the
-// real-world WhatsApp form (Feras's forwarded director card, Nov 11
-// 2026); plain TEL entries, dedup, noise lines and malformed lines
-// round out the contract.
+// real-world WhatsApp form (a forwarded contact card from the field,
+// Nov 11 2026); plain TEL entries, dedup, noise lines and malformed lines
+// round out the contract. Every identity in the fixture is synthetic.
 func TestParseVCardPhones(t *testing.T) {
 	// 1. Real-world WhatsApp card shape: item-prefixed TEL with waid param,
-	// base64 PHOTO noise, label lines — only the number surfaces (the number itself is
-	// reserved for fiction, NANP 555-0100).
-	real := "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nFN:م أبو محمود هيئة التقانة وأمن المعلومات\r\n" +
+	// base64 PHOTO noise, an Arabic display name and label lines — only the
+	// number surfaces (the number itself is reserved for fiction, NANP
+	// 555-0100; the name is an invented "synthetic subscriber, synthetic
+	// data department", kept in Arabic for the non-ASCII shape).
+	real := "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nFN:عميل تجريبي دائرة البيانات التجريبية\r\n" +
 		"item1.TEL;waid=12025550100:+1 202 555 0100\r\nitem1.X-ABLabel:الجوّال\r\n" +
 		"PHOTO;BASE64:/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==\r\nEND:VCARD"
 	if got := ParseVCardPhones(real); !reflect.DeepEqual(got, []string{"+1 202 555 0100"}) {

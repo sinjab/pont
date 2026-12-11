@@ -11,7 +11,7 @@ import (
 // (table-driven; consult R1 upgrade): image/video/document messages
 // with a caption extract the caption as their text content; without a
 // caption they stay empty; text forms always win over captions.
-// Proven the hard way Nov 23 2026: an alssehafi client notes batch
+// Proven the hard way Nov 23 2026: a newsletter's client notes batch
 // arrived as image+caption and the caption ingested as content='' —
 // invisible to every read/search lane until the operator pasted it
 // by hand.

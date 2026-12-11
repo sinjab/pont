@@ -8,6 +8,17 @@ import (
 	"time"
 )
 
+// lidNameJoin is how the read side reaches the name kept for a LID sender
+// (lid_mappings.name). It applies ONLY to a row that states its sender is
+// a LID: sender_jid (migration v3) ending in @lid, or a sender stored as a
+// full @lid JID. messages.sender carries bare digits for phone senders
+// too, and the same digits can be one person's phone number and another
+// person's LID — so `m.sender = l.lid` alone dressed a phone sender in a
+// stranger's name. A legacy bare sender with no sender_jid states nothing
+// and is never guessed. lid is the table's key, so the join can match at
+// most one row.
+const lidNameJoin = ` LEFT JOIN lid_mappings l ON m.sender = l.lid AND (m.sender_jid LIKE '%@lid' OR m.sender LIKE '%@lid')`
+
 // ListChats returns chats matching the given options.
 func (d *DB) ListChats(opts ListChatsOptions) ([]Chat, error) {
 	query := `
@@ -90,8 +101,7 @@ func (d *DB) OldestMessageForChat(chatJID string) (Message, error) {
 		       m.media_type, m.filename, c.name as chat_name,
 		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded
 		FROM messages m
-		LEFT JOIN chats c ON m.chat_jid = c.jid
-		LEFT JOIN lid_mappings l ON m.sender = l.lid
+		LEFT JOIN chats c ON m.chat_jid = c.jid` + lidNameJoin + `
 		WHERE m.chat_jid = ? AND m.id != ''
 		ORDER BY m.timestamp ASC
 		LIMIT 1
@@ -109,9 +119,10 @@ func (d *DB) OldestMessageForChat(chatJID string) (Message, error) {
 }
 
 // InvalidTimeFilterError reports an After/Before filter value that does not
-// parse as RFC3339. ListMessages returns it instead of silently dropping the
-// filter — a dropped window is a lie to the caller (rows they never asked
-// for, presented as filtered). The CLI maps it to a usage error (exit 2).
+// parse as RFC3339. ListMessages and SearchMessages return it instead of
+// silently dropping the filter — a dropped window is a lie to the caller
+// (rows they never asked for, presented as filtered). The CLI maps it to a
+// usage error (exit 2).
 type InvalidTimeFilterError struct {
 	Flag  string // option name: "after" or "before"
 	Value string // the rejected value, verbatim
@@ -119,6 +130,52 @@ type InvalidTimeFilterError struct {
 
 func (e *InvalidTimeFilterError) Error() string {
 	return fmt.Sprintf("invalid %s value %q: timestamps must be RFC3339 (e.g. 2026-12-03T01:01:57+04:00)", e.Flag, e.Value)
+}
+
+// Time is compared as an INSTANT, never as the stored text.
+//
+// messages.timestamp holds TEXT in the driver's format, written with
+// whatever UTC offset the machine had: internal/whatsapp/sync.go binds
+// time.Unix(...) — local time — so a row synced on a +04:00 machine reads
+// `2026-12-02 23:30:00+04:00`. Text comparison orders and filters by
+// wall-clock digits: that row sorted as if it were 23:30 UTC, four hours
+// late, against a caller's `...Z` bound, and rows written under different
+// offsets fell out of chronological order.
+//
+// instantColumn reads a stored timestamp and instantBound a parsed,
+// driver-formatted bound through SQLite's own date parser (julianday: a
+// Julian day number, millisecond resolution, offsets honoured on both
+// sides). A stored value that parses as no instant (NULL, an empty or
+// malformed string) is never inside a window and sorts after every dated
+// row: unknown time is not guessed into a position.
+const (
+	instantColumn = "julianday(m.timestamp)"
+	instantBound  = "julianday(?)"
+)
+
+// windowBounds builds the inclusive instant window for --after / --before:
+// the SQL clause, its bound arguments, or the typed usage error for a
+// value that is not RFC3339. The bound is bound as the parsed time.Time,
+// which the driver writes in the one format instantBound is known to
+// parse — the caller's text never reaches SQLite.
+func windowBounds(after, before string) (clause string, args []any, err error) {
+	if after != "" {
+		afterTime, err := time.Parse(time.RFC3339, after)
+		if err != nil {
+			return "", nil, &InvalidTimeFilterError{Flag: "after", Value: after}
+		}
+		clause += " AND " + instantColumn + " >= " + instantBound
+		args = append(args, afterTime)
+	}
+	if before != "" {
+		beforeTime, err := time.Parse(time.RFC3339, before)
+		if err != nil {
+			return "", nil, &InvalidTimeFilterError{Flag: "before", Value: before}
+		}
+		clause += " AND " + instantColumn + " <= " + instantBound
+		args = append(args, beforeTime)
+	}
+	return clause, args, nil
 }
 
 // ErrMutuallyExclusiveGroupFilters is returned when both OnlyGroups and
@@ -138,8 +195,7 @@ func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 		       m.media_type, m.filename, c.name as chat_name,
 		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded
 		FROM messages m
-		LEFT JOIN chats c ON m.chat_jid = c.jid
-		LEFT JOIN lid_mappings l ON m.sender = l.lid
+		LEFT JOIN chats c ON m.chat_jid = c.jid` + lidNameJoin + `
 		WHERE 1=1
 	`
 	var args []any
@@ -154,26 +210,18 @@ func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 	}
 
 	if opts.NoGroups {
-		query += " AND m.chat_jid NOT LIKE '%@g.us'"
+		// Direct chats only: a phone thread or a LID thread. The old
+		// `NOT LIKE '%@g.us'` also let status@broadcast, newsletters and
+		// broadcast lists through while the help promised one-to-one.
+		query += " AND (m.chat_jid LIKE '%@s.whatsapp.net' OR m.chat_jid LIKE '%@lid')"
 	}
 
-	if opts.After != "" {
-		afterTime, err := time.Parse(time.RFC3339, opts.After)
-		if err != nil {
-			return nil, &InvalidTimeFilterError{Flag: "after", Value: opts.After}
-		}
-		query += " AND m.timestamp >= ?"
-		args = append(args, afterTime)
+	window, windowArgs, err := windowBounds(opts.After, opts.Before)
+	if err != nil {
+		return nil, err
 	}
-
-	if opts.Before != "" {
-		beforeTime, err := time.Parse(time.RFC3339, opts.Before)
-		if err != nil {
-			return nil, &InvalidTimeFilterError{Flag: "before", Value: opts.Before}
-		}
-		query += " AND m.timestamp <= ?"
-		args = append(args, beforeTime)
-	}
+	query += window
+	args = append(args, windowArgs...)
 
 	if opts.Type != "" {
 		switch opts.Type {
@@ -185,7 +233,7 @@ func (d *DB) ListMessages(opts ListMessagesOptions) ([]Message, error) {
 		}
 	}
 
-	query += " ORDER BY m.timestamp DESC, m.id, m.chat_jid"
+	query += " ORDER BY " + instantColumn + " DESC, m.id, m.chat_jid"
 
 	if opts.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", opts.Limit)
@@ -204,8 +252,7 @@ func (d *DB) SearchMessages(opts SearchMessagesOptions) ([]Message, error) {
 		       m.reply_to_id, m.reply_to_text, m.vcard, m.is_forwarded
 		FROM messages m
 		JOIN messages_fts fts ON m.rowid = fts.rowid
-		LEFT JOIN chats c ON m.chat_jid = c.jid
-		LEFT JOIN lid_mappings l ON m.sender = l.lid
+		LEFT JOIN chats c ON m.chat_jid = c.jid` + lidNameJoin + `
 		WHERE messages_fts MATCH ?
 	`
 	args := []any{opts.Query}
@@ -220,21 +267,12 @@ func (d *DB) SearchMessages(opts SearchMessagesOptions) ([]Message, error) {
 		args = append(args, opts.FromJID)
 	}
 
-	if opts.After != "" {
-		afterTime, err := time.Parse(time.RFC3339, opts.After)
-		if err == nil {
-			query += " AND m.timestamp >= ?"
-			args = append(args, afterTime)
-		}
+	window, windowArgs, err := windowBounds(opts.After, opts.Before)
+	if err != nil {
+		return nil, err
 	}
-
-	if opts.Before != "" {
-		beforeTime, err := time.Parse(time.RFC3339, opts.Before)
-		if err == nil {
-			query += " AND m.timestamp <= ?"
-			args = append(args, beforeTime)
-		}
-	}
+	query += window
+	args = append(args, windowArgs...)
 
 	if opts.Type != "" {
 		switch opts.Type {
@@ -246,7 +284,7 @@ func (d *DB) SearchMessages(opts SearchMessagesOptions) ([]Message, error) {
 		}
 	}
 
-	query += " ORDER BY m.timestamp DESC"
+	query += " ORDER BY " + instantColumn + " DESC, m.id, m.chat_jid"
 
 	if opts.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", opts.Limit)

@@ -119,19 +119,24 @@ pont messages <jid> --type image
 pont messages <jid> --after 2026-12-03T01:01:57+04:00
 pont messages <jid> --after 2026-12-03T01:01:57+04:00 --before 2026-12-03T23:59:59+04:00
 pont messages --all           # All chats newest first (local read, default limit 50)
-pont messages --all --groups  # Group chats only (--no-groups for one-to-one only)
+pont messages --all --groups  # Group chats only (--no-groups: direct chats only)
 pont messages --all --timeframe today --type image
 ```
 
 Pass either a chat `<jid>` or `--all` (newest first across all chats,
 deterministic tie-break by message ID, pure local read with no connection or
 auto-sync); calling `pont messages` with neither — or combining `--all` with a
-`<jid>`, or `--groups` with `--no-groups` — is a usage error (exit 2). Window
-bounds `--after` / `--before` (inclusive) take RFC3339 timestamps —
+`<jid>`, or `--groups` with `--no-groups` — is a usage error (exit 2).
+`--no-groups` means direct chats only — threads addressed as
+`<phone>@s.whatsapp.net` or `<lid>@lid`; your own status thread
+(`status@broadcast`), broadcast lists and newsletters/channels are left out.
+Window bounds `--after` / `--before` (inclusive) take RFC3339 timestamps —
 `2026-12-03T01:01:57+04:00` is a full example. A value that does not parse
-is a usage error (exit 2), never a silently-unfiltered query. Default output
-(`--format json`) is one pretty-printed JSON array: parse the whole stdout
-as a single document.
+is a usage error (exit 2), never a silently-unfiltered query. Bounds are
+compared as instants and rows are ordered by instant, so a `Z` bound and a
+`+04:00` bound mean the same moment whatever offset the stored messages
+carry. Default output (`--format json`) is one pretty-printed JSON array:
+parse the whole stdout as a single document.
 
 ### Search
 
@@ -191,6 +196,13 @@ pont export <jid> [--output file.json]
 pont context [--chats N] [--messages N]
 pont doctor [--connect]
 ```
+
+`whois` is a lookup: offline by default. `--online` connects without
+starting a sync or running the chat-name backfill and records only the
+LID↔phone pairs its answers state — plus the picture file, with
+`--save-avatar` (`pont whois --help` lists the exact write set). `contacts`
+merges a LID and its phone into one entry, in a deterministic order; a
+digits-only name on one address never hides a real name on the other.
 
 ### Watch (live event stream)
 

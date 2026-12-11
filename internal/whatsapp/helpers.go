@@ -95,7 +95,7 @@ func extractTextContent(m *waE2E.Message) string {
 		return "🔧 System Message"
 	}
 
-	// Media captions (client notes Nov 23 2026: an alssehafi notes
+	// Media captions (client notes Nov 23 2026: a newsletter's notes
 	// batch arrived as image+caption and the caption — the entire
 	// message text — ingested as content='', invisible to every
 	// read/search lane until the operator pasted it by hand). A media
