@@ -30,14 +30,14 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
-	"go.mau.fi/whatsmeow/store"
-	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
-	waLog "go.mau.fi/whatsmeow/util/log"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -122,12 +122,12 @@ func main() {
 	client := messagix.NewClient(ck, log, &messagix.Config{})
 
 	var (
-		mu       sync.Mutex
-		threads  = map[int64]*table.LSDeleteThenInsertThread{}
-		contacts = map[int64]string{}
-		msgs     = map[string]*table.LSDeleteThenInsertMessage{}
+		mu        sync.Mutex
+		threads   = map[int64]*table.LSDeleteThenInsertThread{}
+		contacts  = map[int64]string{}
+		msgs      = map[string]*table.LSDeleteThenInsertMessage{}
 		connected = make(chan struct{})
-		connOnce sync.Once
+		connOnce  sync.Once
 	)
 
 	client.SetEventHandler(func(_ context.Context, evt any) {
@@ -435,7 +435,7 @@ func e2eeStorePath() string {
 }
 
 type e2eeDeviceRef struct {
-	FBID     int64 `json:"fbid"`
+	FBID     int64  `json:"fbid"`
 	DeviceID uint16 `json:"device_id"`
 }
 
@@ -743,8 +743,8 @@ func igThreads(cookiePath string) {
 	}
 
 	type row struct {
-		ts    int64
-		line  string
+		ts   int64
+		line string
 	}
 	var rows []row
 	seen := map[string]bool{}
