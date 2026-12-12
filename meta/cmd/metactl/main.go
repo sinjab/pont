@@ -414,6 +414,9 @@ func iff(cond bool, a, b string) string {
 // --- E2EE companion device (insurance lane, consult r1 finding 4) ---
 
 func e2eeStorePath() string {
+	if d := os.Getenv("PONT_META_E2EE_DIR"); d != "" {
+		return filepath.Join(d, "e2ee-store.db")
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "pont-meta", "e2ee-store.db")
 }
@@ -424,6 +427,9 @@ type e2eeDeviceRef struct {
 }
 
 func e2eeRefPath() string {
+	if d := os.Getenv("PONT_META_E2EE_DIR"); d != "" {
+		return filepath.Join(d, "e2ee-device.json")
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "pont-meta", "e2ee-device.json")
 }
@@ -448,6 +454,11 @@ func loadOrCreateE2EEDevice(ctx context.Context, log zerolog.Logger, client *mes
 	if ref.FBID == fbid && ref.DeviceID != 0 {
 		dev, err := container.GetDevice(ctx, waTypes.JID{User: strconv.FormatInt(fbid, 10), Device: ref.DeviceID, Server: waTypes.MessengerServer})
 		if err == nil && dev != nil {
+			// The REUSE path must attach the device to the client too —
+			// only the fresh-registration path did, so every reuse left
+			// c.device nil and PrepareE2EEClient crashed with "called
+			// without device" (live Dec 12 2026: device 47 reuse, FTL).
+			client.SetDevice(dev)
 			log.Info().Uint16("device", ref.DeviceID).Msg("reusing existing E2EE device")
 			return dev, nil
 		}
