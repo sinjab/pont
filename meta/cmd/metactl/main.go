@@ -32,9 +32,13 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 const usage = `usage:
@@ -43,6 +47,7 @@ const usage = `usage:
   metactl ig-threads  <ig-cookies.json>
   metactl ig-messages <ig-cookies.json> <thread_key-or-igid>
   metactl send         <cookies.json> <thread_key> <text>  # one shot, no retry
+  metactl e2ee-send    <cookies.json> <thread_key> <text>  # E2EE thread send (companion device)
   metactl e2ee-prepare <cookies.json>  # register E2EE companion device (once) + verify
   metactl watch        <cookies.json>  # JSONL live events until Ctrl-C`
 
@@ -86,6 +91,14 @@ func main() {
 		}
 		threadKey = mustInt(os.Args[3])
 		sendText(cookiePath, threadKey, os.Args[4])
+		return
+	case "e2ee-send":
+		if len(os.Args) < 5 {
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
+		threadKey = mustInt(os.Args[3])
+		sendE2EEText(cookiePath, threadKey, os.Args[4])
 		return
 	case "e2ee-prepare":
 		e2eePrepare(cookiePath)
@@ -519,6 +532,64 @@ func e2eePrepare(cookiePath string) {
 		_ = os.WriteFile(cookiePath, raw, 0o600)
 	}
 	fmt.Printf("e2ee-ready\tdevice=%d\n", dev.ID.Device)
+}
+
+// sendE2EEText sends one text into an E2EE (ThreadType 15/16) thread through
+// the companion device — the plain `send` verb rides Lightspeed only and the
+// server rejects it on E2EE threads ("Couldn't send", live Dec 12 2026). The
+// message shape mirrors mautrix-meta's bridge text path
+// (pkg/msgconv/to-whatsapp.go: ConsumerApplication -> Content -> MessageText).
+func sendE2EEText(cookiePath string, threadKey int64, text string) {
+	log := zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: "15:04:05"}).With().Timestamp().Logger()
+	zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	ck := loadCookies(log, cookiePath)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	client := messagix.NewClient(ck, log, &messagix.Config{})
+	if _, _, err := client.LoadMessagesPage(ctx); err != nil {
+		log.Fatal().Msgf("LoadMessagesPage: %v", err)
+	}
+	fbid := ck.GetUserID()
+	dev, err := loadOrCreateE2EEDevice(ctx, log, client, fbid)
+	if err != nil {
+		log.Fatal().Msgf("e2ee device: %v — run `metactl e2ee-prepare` once first", err)
+	}
+	e2ee, err := client.PrepareE2EEClient()
+	if err != nil {
+		log.Fatal().Msgf("PrepareE2EEClient: %v", err)
+	}
+	if err := e2ee.Connect(); err != nil {
+		log.Fatal().Msgf("e2ee connect: %v", err)
+	}
+	if raw, err := json.Marshal(client.GetCookies()); err == nil {
+		_ = os.WriteFile(cookiePath, raw, 0o600)
+	}
+
+	chatJID := waTypes.JID{User: strconv.FormatInt(threadKey, 10), Server: waTypes.MessengerServer}
+	msg := &waConsumerApplication.ConsumerApplication{
+		Payload: &waConsumerApplication.ConsumerApplication_Payload{
+			Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{
+				Content: &waConsumerApplication.ConsumerApplication_Content{
+					Content: &waConsumerApplication.ConsumerApplication_Content_MessageText{
+						MessageText: &waCommon.MessageText{Text: proto.String(text)},
+					},
+				},
+			},
+		},
+	}
+	otid := methods.GenerateEpochID()
+	resp, err := e2ee.SendFBMessage(ctx, chatJID, msg, nil, whatsmeow.SendRequestExtra{
+		ID: strconv.FormatInt(otid, 10),
+	})
+	if err != nil {
+		// The write MAY have landed — re-read the thread (or the web row)
+		// before any retry; never blind-retry.
+		fmt.Fprintf(os.Stderr, "MAYBE-SENT: SendFBMessage failed: %v — re-read before retry\n", err)
+		os.Exit(3)
+	}
+	fmt.Printf("sent\t%s\t%s (e2ee, device=%d)\n", resp.ID, resp.Timestamp.Format(time.RFC3339), dev.ID.Device)
 }
 
 // --- watch — live JSONL event stream (FB Lightspeed + E2EE when present) ---

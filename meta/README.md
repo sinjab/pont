@@ -40,6 +40,7 @@ freshest set back.
 | `ig-threads <ig-cookies>` | IG inbox w/ names + snippets |
 | `ig-messages <ig-cookies> <thread_key\|igid>` | full IG thread (dual-ID resolved) |
 | `send <fb-cookies> <thread_key> <text>` | native send, OTID-verified; exit 0 sent / 1 rejected / 3 MAYBE-SENT (never blind-retry) |
+| `e2ee-send <fb-cookies> <thread_key> <text>` | send one text into an E2EE thread via the companion device (`e2ee-prepare` once first; plain `send` is Lightspeed-only and is REJECTED on E2EE threads) |
 | `e2ee-prepare <fb-cookies>` | register E2EE companion device (ONCE; device persists in `~/.config/pont-meta/e2ee-store.db`) |
 | `watch <fb-cookies>` | JSONL live events (message, typing, read, conn) + `message_e2ee` when the device exists |
 
