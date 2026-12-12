@@ -85,7 +85,10 @@ see the WhatsApp network). Pont core's watch JSONL envelope is contract-frozen b
 `go test -tags sqlite_fts5 ./internal/cli/ -update`).
 - **Identities are never resolved by digits.** A LID mapping is read only through a
   LID address or a verified pair (`internal/whatsapp/identity.go`); the read-side join
-  applies only to rows that state a LID (`lidNameJoin`, `internal/store/queries.go`).
+  applies only to rows that state a LID (`lidNameJoin`, `internal/store/queries.go`);
+  traffic counts are isolated by address class (`IdentityTraffic`,
+  `internal/store/identity.go`); bare and full spellings of one LID are one claim
+  (`lookupIdentity`).
 - **A command that connects only to look something up** uses `WithConnectionNoSync`
   (no auto-sync, no chat-name backfill).
 - **Usage errors exit 2** (`internal/cli/exit.go`): errors returned before `RunE` and
@@ -94,17 +97,23 @@ see the WhatsApp network). Pont core's watch JSONL envelope is contract-frozen b
 - **In-process Cobra CLI tests:** reset every package-level flag variable in
   `resetFlagGlobals()` (`internal/cli/contract_test.go`) AND the cobra-owned flag
   values (`resetAllCommandFlags()` — the implicit `--help` stays set otherwise), as
-  `runMessagesCmd` / `runFixtureCmd` do.
+  `runMessagesCmd` / `runFixtureCmd` do — and call `resetAllCommandFlags()` in
+  `t.Cleanup`; it clears `pflag.SliceValue` flags via `Replace(nil)`, never `Set("[]")`.
 - **Timestamps:** pont core `messages.timestamp` is stored as TEXT in the machine's
   UTC offset (`time.Unix(...)` in `internal/whatsapp/sync.go`) and compared/ordered
   as an instant (`julianday()` on both sides, `internal/store/queries.go`); a
   time-window test may bind any offset and should include a mixed-offset case
-  (`internal/store/queries_offset_test.go`).
+  (`internal/store/queries_offset_test.go`); parsed `--after`/`--before` bounds are
+  normalized to UTC before binding (SQLite's `julianday()` returns NULL past ±14h),
+  comparisons are millisecond-precise, and `OldestMessageForChat` + `ListChats` order
+  the same way.
 - **This machine / fixtures:** in the DSH sandbox the default GOCACHE is not
-  writable — run go with `GOCACHE=teams/dev-state/gocache`. Fixtures are synthetic
-  (reserved NANP 555-0100–0199, fake LIDs, invented names); `internal/store/hygiene_test.go`
-  fails on the known leaks — add new name patterns as `\x{...}` escapes so the public
-  test file never republishes them.
+  writable — run go with the ABSOLUTE `GOCACHE="$PWD/teams/dev-state/gocache"` and lint
+  with `GOLANGCI_LINT_CACHE="$PWD/teams/dev-state/golangci-lint-cache"`. Fixtures are
+  synthetic (reserved NANP 555-0100–0199, fake LIDs, invented names);
+  `internal/store/hygiene_test.go` fails on the known leaks — it holds SHA-256 hashes of
+  the normalized values (plus prefix-only guards where a hash cannot express the rule),
+  never a decodable form; add a new leak as a hash.
 
 **teams:** the `teams/` module must not touch the live teams-cli installation or its
 runtime state (`~/.local/bin/teams-cli`, `~/.teams-cli/`) and must make no
@@ -130,7 +139,7 @@ Workflow edits: this Mac has no `actionlint` and no GNU `sed`; BSD `sed -E` reje
 ### Data Units
 
 Invalid `--tz`/`--since` values are usage errors: exit 2 (0 ok, 1 runtime).
-All timestamps ISO8601 UTC, stored/emitted; teams table renders may convert via `--tz` (raw `--json` fields and cached indexes stay UTC — do not "fix" the zone render back to hardcoded UTC). JIDs: `phone@s.whatsapp.net` (individual), `digits@lid` (privacy LID — messages often live HERE not on the phone JID), `id@g.us` (group).
+Pont-core timestamps are ISO8601 with their UTC offset as stored/emitted (compared/ordered as instants via `julianday()`); teams timestamps are ISO8601 UTC, where table renders may convert via `--tz` (raw `--json` fields and cached indexes stay UTC — do not "fix" the zone render back to hardcoded UTC). JIDs: `phone@s.whatsapp.net` (individual), `digits@lid` (privacy LID — messages often live HERE not on the phone JID), `id@g.us` (group).
 
 ## Message content & ingest invariants
 
@@ -147,7 +156,7 @@ All timestamps ISO8601 UTC, stored/emitted; teams table renders may convert via 
   extractor. Live events arrive already unwrapped by whatsmeow;
   history-sync payloads do NOT.
 - `pont backfill` is a fetch-OLDER lane: it anchors BEFORE the chat's
-  OLDEST stored row (`OldestMessageForChat`, ORDER BY timestamp ASC
+  OLDEST stored row (`OldestMessageForChat`, ORDER BY julianday(timestamp) ASC NULLS LAST
   LIMIT 1). It cannot re-ingest recent gaps — those heal only when a
   fresh sync re-delivers the message (the upsert fills content and
   the FTS v8 triggers retire the old terms).
