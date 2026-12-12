@@ -11,10 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	waStore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 
 	pontstore "github.com/sinjab/pont/internal/store"
+	"github.com/sinjab/pont/internal/whatsapp"
 )
 
 const (
@@ -173,4 +175,64 @@ func jidsOf(list []map[string]any) []string {
 		}
 	}
 	return out
+}
+
+type countingContactStore struct {
+	waStore.ContactStore
+	getContactCalls int
+}
+
+func (s *countingContactStore) GetContact(ctx context.Context, user types.JID) (types.ContactInfo, error) {
+	s.getContactCalls++
+	return s.ContactStore.GetContact(ctx, user)
+}
+
+// TestContactsKeepsLegacyCUSNameAndAvoidsNPlusOneQueries: a contact stored
+// only under @c.us keeps its address-book name, and listContacts reuses the
+// map returned by AllContacts without per-account GetContact re-queries.
+func TestContactsKeepsLegacyCUSNameAndAvoidsNPlusOneQueries(t *testing.T) {
+	dir := buildIdentityFixture(t)
+	ctx := context.Background()
+
+	const legacyUser = "12025550108"
+	legacyJID := types.NewJID(legacyUser, types.LegacyUserServer)
+
+	container, err := sqlstore.New(ctx, "sqlite3", "file:"+filepath.Join(dir, "store", "session.db")+"?_foreign_keys=on", nil)
+	if err != nil {
+		t.Fatalf("open session store: %v", err)
+	}
+	defer func() { _ = container.Close() }()
+	dev, err := container.GetFirstDevice(ctx)
+	if err != nil {
+		t.Fatalf("device: %v", err)
+	}
+	if err := dev.Contacts.PutContactName(ctx, legacyJID, "Legacy", "Legacy Fixture"); err != nil {
+		t.Fatalf("seed legacy contact: %v", err)
+	}
+
+	// CLI end-to-end check: @c.us-only contact keeps its name.
+	list := contactsJSON(t, dir)
+	legacy := byJID(t, list, legacyUser+"@s.whatsapp.net")
+	wantField(t, legacy, "phone_number", legacyUser)
+	wantField(t, legacy, "name", "Legacy Fixture")
+	wantField(t, legacy, "first_name", "Legacy")
+
+	// Direct listContacts check: zero per-account GetContact re-queries.
+	db, err := pontstore.Open(filepath.Join(dir, "store", "messages.db"))
+	if err != nil {
+		t.Fatalf("open message store: %v", err)
+	}
+	defer db.CloseQuietly()
+	client, err := whatsapp.New(db, filepath.Join(dir, "store"), false, nil)
+	if err != nil {
+		t.Fatalf("whatsapp.New: %v", err)
+	}
+	spy := &countingContactStore{ContactStore: client.WA.Store.Contacts}
+	client.WA.Store.Contacts = spy
+	if _, err := listContacts(ctx, client, ""); err != nil {
+		t.Fatalf("listContacts: %v", err)
+	}
+	if spy.getContactCalls != 0 {
+		t.Errorf("listContacts made %d GetContact queries after AllContacts, want 0", spy.getContactCalls)
+	}
 }

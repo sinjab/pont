@@ -132,6 +132,120 @@ func TestWhoIsOfflineFlagsConflictingPairs(t *testing.T) {
 	}
 }
 
+func TestWhoIsOfflineContestedPhoneReportsAllClaims(t *testing.T) {
+	c := newSessionClient(t)
+	forbidOnline(t, c)
+	// Two distinct LIDs claim idPeerUser in lid_mappings, with the session map
+	// silent. A third row shares the first LID under its full-JID key with a
+	// different source so the conflict sort must tie-break on Source too.
+	if err := c.Store.StoreLIDPair(idPeerLIDUser, idPeerUser, "", store.LIDSourceMessageAlt); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Store.StoreLIDPair(idPeerLIDJID.String(), idPeerUser, "", store.LIDSourceGroupInfo); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Store.StoreLIDPair(idOtherLID, idPeerUser, "", store.LIDSourceHistorySync); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []store.LIDPair{
+		{LID: idPeerLIDJID.String(), Phone: idPeerJID.String(), Source: store.LIDSourceGroupInfo},
+		{LID: idPeerLIDJID.String(), Phone: idPeerJID.String(), Source: store.LIDSourceMessageAlt},
+		{LID: idOtherLIDJID.String(), Phone: idPeerJID.String(), Source: store.LIDSourceHistorySync},
+	}
+	// Run several times so map-iteration randomness would catch a missing
+	// Source tie-breaker.
+	for i := 0; i < 10; i++ {
+		res := whoisOK(t, c, "+"+idPeerUser, WhoIsOptions{})
+		if res.Pair != nil || res.LID != "" {
+			t.Fatalf("run %d: contested phone must not resolve a pair: pair=%+v lid=%q", i, res.Pair, res.LID)
+		}
+		if !reflect.DeepEqual(res.Conflicts, want) {
+			t.Fatalf("run %d: conflicts = %+v, want %+v", i, res.Conflicts, want)
+		}
+	}
+}
+
+func TestWhoIsOnlineUnregisteredDoesNotRecordPairOrVerifiedName(t *testing.T) {
+	c := newSessionClient(t)
+	c.isOnWhatsAppFn = func(_ context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
+		return []types.IsOnWhatsAppResponse{{
+			Query:        phones[0],
+			JID:          idPeerLIDJID,
+			PhoneNumber:  idPeerJID,
+			IsIn:         false,
+			VerifiedName: verifiedName("Phantom Business"),
+		}}, nil
+	}
+	c.getUserInfoFn = func(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
+		t.Error("GetUserInfo must not be called for an unregistered number")
+		return nil, nil
+	}
+
+	res := whoisOK(t, c, "+"+idPeerUser, WhoIsOptions{Online: true})
+	if res.OnWhatsApp == nil || *res.OnWhatsApp {
+		t.Fatalf("on_whatsapp = %v, want false", res.OnWhatsApp)
+	}
+	if res.VerifiedName != "" {
+		t.Fatalf("unregistered number set verified_name = %q, want empty", res.VerifiedName)
+	}
+	if _, found := lidPairPhone(t, c, idPeerLIDUser); found {
+		t.Fatalf("unregistered number wrote a LID pair into lid_mappings")
+	}
+	if alt := whatsAppAlt(t, c, idPeerLIDJID); alt != "" {
+		t.Fatalf("unregistered number wrote %q into the session LID map", alt)
+	}
+}
+
+func TestWhoIsOnlineRefreshesIdentityAfterIsOnWhatsAppLearnsLID(t *testing.T) {
+	c := newSessionClient(t)
+	var askedJIDs []types.JID
+	c.isOnWhatsAppFn = func(_ context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
+		return []types.IsOnWhatsAppResponse{{
+			Query:       phones[0],
+			JID:         idPeerLIDJID,
+			PhoneNumber: idPeerJID,
+			IsIn:        true,
+		}}, nil
+	}
+	c.getUserInfoFn = func(_ context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error) {
+		askedJIDs = jids
+		return map[types.JID]types.UserInfo{
+			idPeerLIDJID: {Status: "lid-only status", PictureID: "pic-lid"},
+		}, nil
+	}
+
+	res := whoisOK(t, c, "+"+idPeerUser, WhoIsOptions{Online: true})
+	wantJIDs := []types.JID{idPeerJID, idPeerLIDJID}
+	if !reflect.DeepEqual(askedJIDs, wantJIDs) {
+		t.Fatalf("GetUserInfo asked for %v, want %v (refreshed after IsOnWhatsApp learned the LID)", askedJIDs, wantJIDs)
+	}
+	if res.Status != "lid-only status" || res.PictureID != "pic-lid" {
+		t.Fatalf("status/picture = %q/%q, want lid-only status/pic-lid", res.Status, res.PictureID)
+	}
+}
+
+func TestWhoIsTrafficNeverCrossesPhoneAndSameDigitLID(t *testing.T) {
+	c := newSessionClient(t)
+	forbidOnline(t, c)
+	// An unrelated LID has the exact same digits as idPeerUser (12025550102).
+	sameDigitLID := types.NewJID(idPeerUser, types.HiddenUserServer)
+	c.handleMessage(liveMessage("W-COL-L1", idGroup, sameDigitLID, "stranger lid in group", nil))
+	c.handleMessage(liveMessage("W-COL-L2", sameDigitLID, sameDigitLID, "stranger lid dm", nil))
+
+	phoneRes := whoisOK(t, c, "+"+idPeerUser, WhoIsOptions{})
+	if phoneRes.MessageCount != 0 || phoneRes.LastMessageTime != nil || len(phoneRes.SharedGroups) != 0 {
+		t.Fatalf("phone whois counted unrelated same-digit LID traffic: count=%d last=%v groups=%v",
+			phoneRes.MessageCount, phoneRes.LastMessageTime, phoneRes.SharedGroups)
+	}
+
+	lidRes := whoisOK(t, c, sameDigitLID.String(), WhoIsOptions{})
+	if lidRes.MessageCount != 2 || lidRes.LastMessageTime == nil || !reflect.DeepEqual(lidRes.SharedGroups, []string{idGroupJID}) {
+		t.Fatalf("lid whois lost its own traffic: count=%d last=%v groups=%v",
+			lidRes.MessageCount, lidRes.LastMessageTime, lidRes.SharedGroups)
+	}
+}
+
 func TestWhoIsRejectsGroupsAndNonAddresses(t *testing.T) {
 	c := newSessionClient(t)
 	forbidOnline(t, c)
@@ -194,7 +308,7 @@ func TestWhoIsOnlineAddsRegistrationAndProfile(t *testing.T) {
 	}
 
 	res := whoisOK(t, c, "+"+idPeerUser, WhoIsOptions{Online: true})
-	if len(askedPhones) != 1 || askedPhones[0] != "+"+idPeerUser || len(askedJIDs) != 1 || askedJIDs[0] != idPeerJID {
+	if len(askedPhones) != 1 || askedPhones[0] != "+"+idPeerUser || !reflect.DeepEqual(askedJIDs, []types.JID{idPeerJID, idPeerLIDJID}) {
 		t.Fatalf("asked phones=%v jids=%v", askedPhones, askedJIDs)
 	}
 	if res.OnWhatsApp == nil || !*res.OnWhatsApp || res.VerifiedName != "Peer Shop" {

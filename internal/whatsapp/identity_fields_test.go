@@ -73,3 +73,57 @@ func TestLookupIdentityDoesNotPickTheFirstOfSeveralLIDClaims(t *testing.T) {
 		t.Fatalf("map-backed pair: pn=%s lid=%s, want %s / %s", pn, lid, idPeerJID, idPeerLIDJID)
 	}
 }
+
+// TestLookupIdentityTreatsBareAndFullLIDRowsAsOneClaim: lid_mappings can hold
+// both bare ("987600000101") and full ("987600000101@lid") rows for one LID.
+// Two spellings of the same LID are one claim, not a contest.
+func TestLookupIdentityTreatsBareAndFullLIDRowsAsOneClaim(t *testing.T) {
+	c := newSessionClient(t)
+	if err := c.Store.StoreLIDPair(idPeerLIDUser, idPeerUser, "", store.LIDSourceGroupInfo); err != nil {
+		t.Fatalf("StoreLIDPair (bare): %v", err)
+	}
+	if err := c.Store.StoreLIDPair(idPeerLIDJID.String(), idPeerUser, "", store.LIDSourceLegacy); err != nil {
+		t.Fatalf("StoreLIDPair (full): %v", err)
+	}
+
+	if pn, lid := c.LookupIdentity(idPeerJID); pn != idPeerJID || lid != idPeerLIDJID {
+		t.Fatalf("duplicate LID spellings treated as contest: pn=%s lid=%s, want %s / %s", pn, lid, idPeerJID, idPeerLIDJID)
+	}
+	if pn, lid := c.LookupIdentity(idPeerLIDJID); pn != idPeerJID || lid != idPeerLIDJID {
+		t.Fatalf("from LID side: pn=%s lid=%s, want %s / %s", pn, lid, idPeerJID, idPeerLIDJID)
+	}
+
+	// Adding a genuinely different LID still contests the phone.
+	if err := c.Store.StoreLIDPair("987600000999", idPeerUser, "", store.LIDSourceGroupInfo); err != nil {
+		t.Fatalf("StoreLIDPair (rival): %v", err)
+	}
+	if pn, lid := c.LookupIdentity(idPeerJID); pn != idPeerJID || !lid.IsEmpty() {
+		t.Fatalf("genuinely contested phone: pn=%s lid=%s, want no LID", pn, lid)
+	}
+}
+
+func TestIsNameRejectsBlankDashAndDigits(t *testing.T) {
+	for _, reject := range []string{"", " ", "   ", "\t\n ", "-", " - ", "12025550102", "+1 202-555-0102"} {
+		if isName(reject) {
+			t.Errorf("isName(%q) = true, want false", reject)
+		}
+	}
+	for _, accept := range []string{"Fixture Peer", "A", "Room 101", "Jean-Luc"} {
+		if !isName(accept) {
+			t.Errorf("isName(%q) = false, want true", accept)
+		}
+	}
+
+	// End-to-end through ContactFieldsOf: whitespace-only or "-" on the phone
+	// address must not shadow a real name on the LID address.
+	c := newSessionClient(t)
+	sessionContactName(t, c, idPeerJID, "   ", "-")
+	sessionPushName(t, c, idPeerJID, "-")
+	sessionContactName(t, c, idPeerLIDJID, "Fixture Peer", "Peer")
+	sessionPushName(t, c, idPeerLIDJID, "Peer Push")
+
+	fields := c.ContactFieldsOf(idPeerJID, idPeerLIDJID)
+	if fields.FullName != "Fixture Peer" || fields.FirstName != "Peer" || fields.PushName != "Peer Push" {
+		t.Errorf("ContactFieldsOf = %+v, want LID's real names behind blank/dash phone entries", fields)
+	}
+}

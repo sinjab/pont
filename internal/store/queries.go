@@ -11,21 +11,23 @@ import (
 // lidNameJoin is how the read side reaches the name kept for a LID sender
 // (lid_mappings.name). It applies ONLY to a row that states its sender is
 // a LID: sender_jid (migration v3) ending in @lid, or a sender stored as a
-// full @lid JID. messages.sender carries bare digits for phone senders
-// too, and the same digits can be one person's phone number and another
-// person's LID — so `m.sender = l.lid` alone dressed a phone sender in a
-// stranger's name. A legacy bare sender with no sender_jid states nothing
-// and is never guessed. lid is the table's key, so the join can match at
-// most one row.
-const lidNameJoin = ` LEFT JOIN lid_mappings l ON m.sender = l.lid AND (m.sender_jid LIKE '%@lid' OR m.sender LIKE '%@lid')`
+// full @lid JID (when sender_jid is absent). messages.sender carries bare
+// digits for phone senders too, and the same digits can be one person's
+// phone number and another person's LID — so bare-digit matching dressed a
+// phone sender in a stranger's name. A legacy bare sender with no
+// sender_jid states nothing and is never guessed. Both m.sender and l.lid
+// may appear in bare or full (<digits>@lid) form; matching through the
+// single-row subquery handles all combinations without fan-out if both
+// spellings exist in lid_mappings.
+const lidNameJoin = ` LEFT JOIN lid_mappings l ON (m.sender_jid LIKE '%@lid' OR (m.sender LIKE '%@lid' AND (m.sender_jid IS NULL OR m.sender_jid = ''))) AND l.lid = (SELECT l2.lid FROM lid_mappings l2 WHERE l2.lid IN (CASE WHEN m.sender LIKE '%@lid' THEN substr(m.sender, 1, length(m.sender) - 4) ELSE m.sender END, CASE WHEN m.sender LIKE '%@lid' THEN m.sender ELSE m.sender || '@lid' END) ORDER BY CASE WHEN COALESCE(l2.name, '') != '' THEN 0 ELSE 1 END, l2.lid LIMIT 1)`
 
 // ListChats returns chats matching the given options.
 func (d *DB) ListChats(opts ListChatsOptions) ([]Chat, error) {
 	query := `
 		SELECT c.jid, c.name, c.last_message_time,
-			(SELECT content FROM messages WHERE chat_jid = c.jid ORDER BY timestamp DESC LIMIT 1) as last_message,
-			(SELECT sender FROM messages WHERE chat_jid = c.jid ORDER BY timestamp DESC LIMIT 1) as last_sender,
-			(SELECT is_from_me FROM messages WHERE chat_jid = c.jid ORDER BY timestamp DESC LIMIT 1) as last_is_from_me
+			(SELECT content FROM messages WHERE chat_jid = c.jid ORDER BY julianday(timestamp) DESC NULLS LAST LIMIT 1) as last_message,
+			(SELECT sender FROM messages WHERE chat_jid = c.jid ORDER BY julianday(timestamp) DESC NULLS LAST LIMIT 1) as last_sender,
+			(SELECT is_from_me FROM messages WHERE chat_jid = c.jid ORDER BY julianday(timestamp) DESC NULLS LAST LIMIT 1) as last_is_from_me
 		FROM chats c
 		WHERE 1=1
 	`
@@ -41,7 +43,7 @@ func (d *DB) ListChats(opts ListChatsOptions) ([]Chat, error) {
 		query += " AND c.jid LIKE '%@g.us'"
 	}
 
-	query += " ORDER BY c.last_message_time DESC NULLS LAST"
+	query += " ORDER BY julianday(c.last_message_time) DESC NULLS LAST"
 
 	if opts.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", opts.Limit)
@@ -103,7 +105,7 @@ func (d *DB) OldestMessageForChat(chatJID string) (Message, error) {
 		FROM messages m
 		LEFT JOIN chats c ON m.chat_jid = c.jid` + lidNameJoin + `
 		WHERE m.chat_jid = ? AND m.id != ''
-		ORDER BY m.timestamp ASC
+		ORDER BY ` + instantColumn + ` ASC NULLS LAST, m.id ASC
 		LIMIT 1
 	`
 
@@ -143,11 +145,14 @@ func (e *InvalidTimeFilterError) Error() string {
 // offsets fell out of chronological order.
 //
 // instantColumn reads a stored timestamp and instantBound a parsed,
-// driver-formatted bound through SQLite's own date parser (julianday: a
-// Julian day number, millisecond resolution, offsets honoured on both
-// sides). A stored value that parses as no instant (NULL, an empty or
-// malformed string) is never inside a window and sorts after every dated
-// row: unknown time is not guessed into a position.
+// UTC-normalized bound through SQLite's own date parser (julianday: a
+// Julian day number, millisecond resolution — sub-millisecond nanoseconds
+// collapse to the same millisecond — offsets honoured on both sides).
+// Bounds are converted to UTC before binding so valid RFC3339 offsets
+// beyond SQLite's +/-14:00 parser limit never turn julianday(?) into NULL.
+// A stored value that parses as no instant (NULL, an empty or malformed
+// string) is never inside a window and sorts after every dated row:
+// unknown time is not guessed into a position.
 const (
 	instantColumn = "julianday(m.timestamp)"
 	instantBound  = "julianday(?)"
@@ -155,9 +160,10 @@ const (
 
 // windowBounds builds the inclusive instant window for --after / --before:
 // the SQL clause, its bound arguments, or the typed usage error for a
-// value that is not RFC3339. The bound is bound as the parsed time.Time,
-// which the driver writes in the one format instantBound is known to
-// parse — the caller's text never reaches SQLite.
+// value that is not RFC3339. Each bound is converted to UTC before binding
+// so the driver writes a +00:00 timestamp that julianday(?) always parses
+// (never NULL, even for RFC3339 offsets outside SQLite's +/-14h limit).
+// Precision is millisecond (SQLite julianday resolution).
 func windowBounds(after, before string) (clause string, args []any, err error) {
 	if after != "" {
 		afterTime, err := time.Parse(time.RFC3339, after)
@@ -165,7 +171,7 @@ func windowBounds(after, before string) (clause string, args []any, err error) {
 			return "", nil, &InvalidTimeFilterError{Flag: "after", Value: after}
 		}
 		clause += " AND " + instantColumn + " >= " + instantBound
-		args = append(args, afterTime)
+		args = append(args, afterTime.UTC())
 	}
 	if before != "" {
 		beforeTime, err := time.Parse(time.RFC3339, before)
@@ -173,7 +179,7 @@ func windowBounds(after, before string) (clause string, args []any, err error) {
 			return "", nil, &InvalidTimeFilterError{Flag: "before", Value: before}
 		}
 		clause += " AND " + instantColumn + " <= " + instantBound
-		args = append(args, beforeTime)
+		args = append(args, beforeTime.UTC())
 	}
 	return clause, args, nil
 }

@@ -24,24 +24,43 @@ func TestLIDNameJoinAppliesOnlyWhenTheRowStatesALID(t *testing.T) {
 	}
 
 	// tDirect's phone digits are also an unrelated account's LID.
-	const digits = "216300000001"
+	const (
+		digits      = "216300000001"
+		chatLID     = "120363000000000201@g.us"
+		chatLIDFull = "120363000000000202@g.us"
+		chatLegacy  = "120363000000000203@g.us"
+	)
+	for _, chat := range []string{chatLID, chatLIDFull, chatLegacy} {
+		exec(`INSERT INTO chats (jid, name) VALUES (?, ?)`, chat, chat)
+	}
 	exec(`INSERT INTO lid_mappings (lid, phone, name, updated_at) VALUES (?, ?, 'Unrelated Person', ?)`,
 		digits, "15550000009", queryFixtureTime(t, "2026-10-01T08:00:00Z"))
 
-	for _, r := range []struct{ id, chat, senderJID, term string }{
+	cases := []struct {
+		id, chat, sender, senderJID, term, wantName string
+	}{
 		// a phone sender — sender_jid states the phone server
-		{"J-PHONE", tDirect, digits + "@s.whatsapp.net", "collidephone"},
-		// the LID with the very same digits — sender_jid states @lid
-		{"J-LID", tGroup, digits + "@lid", "collidelid"},
+		{"J-PHONE", tDirect, digits, digits + "@s.whatsapp.net", "collidephone", "<none>"},
+		// the LID with the very same digits — bare sender, sender_jid states @lid
+		{"J-LID", chatLID, digits, digits + "@lid", "collidelid", "Unrelated Person"},
+		// full-form @lid sender with NULL sender_jid against a bare l.lid row
+		{"J-LID-FULL", chatLIDFull, digits + "@lid", "", "collidelidfull", "Unrelated Person"},
 		// a legacy bare sender: nothing states which server the digits belong to
-		{"J-LEGACY", tGroup, "", "collidelegacy"},
-	} {
+		{"J-LEGACY", chatLegacy, digits, "", "collidelegacy", "<none>"},
+	}
+	chatByID := map[string]string{}
+	termByID := map[string]string{}
+	want := map[string]string{}
+	for _, r := range cases {
 		var senderJID any
 		if r.senderJID != "" {
 			senderJID = r.senderJID
 		}
 		exec(`INSERT INTO messages (id, chat_jid, sender, sender_jid, content, timestamp, is_from_me) VALUES (?, ?, ?, ?, ?, ?, 0)`,
-			r.id, r.chat, digits, senderJID, r.term+" body", queryFixtureTime(t, "2026-09-29T08:00:00Z"))
+			r.id, r.chat, r.sender, senderJID, r.term+" body", queryFixtureTime(t, "2026-09-29T08:00:00Z"))
+		chatByID[r.id] = r.chat
+		termByID[r.id] = r.term
+		want[r.id] = r.wantName
 	}
 
 	nameOf := func(m Message) string {
@@ -68,36 +87,47 @@ func TestLIDNameJoinAppliesOnlyWhenTheRowStatesALID(t *testing.T) {
 			return m, ok
 		},
 		"SearchMessages": func(id string) (Message, bool) {
-			term := map[string]string{"J-PHONE": "collidephone", "J-LID": "collidelid", "J-LEGACY": "collidelegacy"}[id]
+			term := termByID[id]
 			hits, err := db.SearchMessages(SearchMessagesOptions{Query: term})
 			if err != nil || len(hits) != 1 {
 				t.Fatalf("SearchMessages(%q): %d hits, err=%v", term, len(hits), err)
 			}
 			return hits[0], true
 		},
-	}
-	// OldestMessageForChat anchors on tDirect's earliest row, which is J-PHONE.
-	sites["OldestMessageForChat"] = func(id string) (Message, bool) {
-		if id != "J-PHONE" {
-			return Message{}, false
-		}
-		m, err := db.OldestMessageForChat(tDirect)
-		if err != nil {
-			t.Fatalf("OldestMessageForChat: %v", err)
-		}
-		return m, true
+		"OldestMessageForChat": func(id string) (Message, bool) {
+			m, err := db.OldestMessageForChat(chatByID[id])
+			if err != nil {
+				t.Fatalf("OldestMessageForChat(%s): %v", chatByID[id], err)
+			}
+			if m.ID != id {
+				t.Fatalf("OldestMessageForChat(%s) returned %s, want %s", chatByID[id], m.ID, id)
+			}
+			return m, true
+		},
 	}
 
-	want := map[string]string{"J-PHONE": "<none>", "J-LID": "Unrelated Person", "J-LEGACY": "<none>"}
 	for site, get := range sites {
 		for id, wantName := range want {
 			m, ok := get(id)
 			if !ok {
+				t.Errorf("%s: missing %s", site, id)
 				continue
 			}
 			if got := nameOf(m); got != wantName {
 				t.Errorf("%s: %s (sender %q) sender_name = %q, want %q", site, id, m.Sender, got, wantName)
 			}
 		}
+	}
+
+	// If lid_mappings holds both bare and full-JID rows for the same LID,
+	// the join must still emit each message once (no row fan-out).
+	exec(`INSERT INTO lid_mappings (lid, phone, name, updated_at) VALUES (?, ?, '', ?)`,
+		digits+"@lid", "15550000009", queryFixtureTime(t, "2026-10-01T08:00:00Z"))
+	msgs, err := db.ListMessages(ListMessagesOptions{ChatJID: chatLIDFull})
+	if err != nil {
+		t.Fatalf("ListMessages(chatLIDFull): %v", err)
+	}
+	if len(msgs) != 1 || nameOf(msgs[0]) != "Unrelated Person" {
+		t.Fatalf("dual lid_mappings rows: got %d messages (%+v), want 1 named 'Unrelated Person'", len(msgs), msgs)
 	}
 }

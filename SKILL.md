@@ -59,7 +59,7 @@ whatsapp groups leave <JID>
 
 ```bash
 whatsapp contacts [--query NAME] [--sync]
-whatsapp whois <phone|jid> [--online] [--save-avatar DIR]   # who is behind a number; offline by default (--online connects without syncing, records the LID↔phone pairs it learns)
+whatsapp whois <phone|jid> [--online] [--save-avatar DIR]   # who is behind a number; offline by default (--online connects without syncing; pont records learned LID↔phone pairs and whatsmeow also updates session.db — see `pont whois --help`)
 whatsapp alias [JID NAME] [--remove]                        # deprecated: use your contact store + whois
 whatsapp download <MSG_ID> --chat <JID>
 whatsapp export <JID> [--output file.json]

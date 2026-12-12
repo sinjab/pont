@@ -24,7 +24,10 @@ func runCapturing(t *testing.T, dir string, args ...string) (stdout, stderr stri
 	forbidNetwork(t)
 	resetFlagGlobals()
 	resetAllCommandFlags()
-	t.Cleanup(resetFlagGlobals)
+	t.Cleanup(func() {
+		resetFlagGlobals()
+		resetAllCommandFlags()
+	})
 
 	rOut, wOut, err := os.Pipe()
 	if err != nil {
@@ -47,17 +50,20 @@ func runCapturing(t *testing.T, dir string, args ...string) (stdout, stderr stri
 }
 
 // stubConnectHandshake replaces the socket-opening handshake with a no-op
-// that counts its calls.
-func stubConnectHandshake(t *testing.T) *int {
+// that counts its calls and records whether chat-name backfill was disabled
+// before connecting.
+func stubConnectHandshake(t *testing.T) (calls *int, backfillDisabled *bool) {
 	t.Helper()
-	calls := 0
+	n := 0
+	disabled := false
 	old := connectHandshake
 	t.Cleanup(func() { connectHandshake = old })
-	connectHandshake = func(*whatsapp.Client) error {
-		calls++
+	connectHandshake = func(client *whatsapp.Client) error {
+		n++
+		disabled = client.ChatNameBackfillDisabled()
 		return nil
 	}
-	return &calls
+	return &n, &disabled
 }
 
 // lastSyncTimeIsRecorded reports whether a run stamped the auto-sync clock.
@@ -85,7 +91,7 @@ func lastSyncTimeIsRecorded(t *testing.T, dir string) bool {
 // without starting a sync.
 func TestWhoisOnlineConnectsWithoutAutoSync(t *testing.T) {
 	dir := buildIdentityFixture(t)
-	calls := stubConnectHandshake(t)
+	calls, backfillDisabled := stubConnectHandshake(t)
 
 	_, stderr, err := runCapturing(t, dir, "whois", fxPeerPN, "--online", "--timeout", "1s")
 	// With no socket the lookup itself stops at the network layer.
@@ -94,6 +100,9 @@ func TestWhoisOnlineConnectsWithoutAutoSync(t *testing.T) {
 	}
 	if *calls != 1 {
 		t.Errorf("connection handshake ran %d times, want exactly once", *calls)
+	}
+	if !*backfillDisabled {
+		t.Errorf("--online connected without disabling chat-name backfill first")
 	}
 	if strings.Contains(stderr, "Auto-syncing") || strings.Contains(stderr, "Sync timeout") || strings.Contains(stderr, "Sync complete") {
 		t.Errorf("--online started a sync:\n%s", stderr)
@@ -104,7 +113,8 @@ func TestWhoisOnlineConnectsWithoutAutoSync(t *testing.T) {
 }
 
 // TestWhoisHelpStatesExactlyWhatOnlineWrites: the help says what --online
-// writes and what it does not run, in so many words.
+// writes (both pont's and whatsmeow's own side effects) and what it does not
+// run, in so many words.
 func TestWhoisHelpStatesExactlyWhatOnlineWrites(t *testing.T) {
 	out, err := runAtDir(t, t.TempDir(), "whois", "--help")
 	if err != nil {
@@ -116,7 +126,9 @@ func TestWhoisHelpStatesExactlyWhatOnlineWrites(t *testing.T) {
 		"lid_mappings",                    // pont's ID map...
 		"session.db",                      // ...and whatsmeow's
 		"not registered",                  // when GetUserInfo is skipped
-		"nothing else is recorded",        // the boundary of the write set
+		"unconditionally",                 // whatsmeow writes LID mappings unconditionally
+		"business names",                  // whatsmeow updateBusinessName writes to contacts
+		"privacy-token",                   // whatsmeow privacy-token handling / pruning
 		"ingested into the message store", // what a connected command cannot help doing
 	} {
 		if !strings.Contains(strings.ToLower(out), strings.ToLower(want)) {

@@ -38,28 +38,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`pont whois <phone|jid>` identifies the account behind an address.**
   Offline by default (no network, no writes): the contact-store fields on
   both addresses of a LID↔phone pair, the pair and where it was learned
-  (`lid_mappings.source`, migration v9), competing claims, last traffic,
-  message count and shared groups; `pn_unmapped: true` for a LID with no
-  known phone — a number is never invented. `--online` adds IsOnWhatsApp,
-  GetUserInfo and the business profile, and `--save-avatar DIR` the picture
-  (GetUserInfo and the business profile are skipped when IsOnWhatsApp says
-  the number is not registered — then `--save-avatar` is an error, not a
-  silent no-op; `devices` is a sorted, deduplicated set of JIDs).
+  (`lid_mappings.source`, migration v9), competing claims (including
+  contested phones whose LID is unresolved, sorted by LID, phone and
+  source), last traffic, message count and shared groups (matched strictly
+  by address class so a phone never counts same-digit LID traffic and vice
+  versa); `pn_unmapped: true` for a LID with no known phone — a number is
+  never invented. `--online` adds IsOnWhatsApp, GetUserInfo (refreshed with
+  any LID learned from a registered IsOnWhatsApp answer) and the business
+  profile, and `--save-avatar DIR` the picture (GetUserInfo, the business
+  profile, `VerifiedName`, and pair recording are skipped when IsOnWhatsApp
+  says the number is not registered — then `--save-avatar` is an error, not
+  a silent no-op; `devices` is a sorted, deduplicated set of JIDs).
   `--online` connects without starting a sync (not the 24h auto-sync) and
-  without running the chat-name backfill, and writes exactly the
-  LID↔phone pairs the answers state: to `lid_mappings` with their source
-  (`is_on_whatsapp` / `user_info`), and to the session store's ID map
-  where it does not know the LID yet (the help spells the write set out).
+  without running the chat-name backfill; pont writes learned LID↔phone
+  pairs to `lid_mappings` with their source (`is_on_whatsapp` / `user_info`),
+  while whatsmeow itself also updates `session.db` during the lookup calls
+  (LID mappings unconditionally, verified business names via
+  `updateBusinessName`, and privacy-token handling/pruning — `pont whois
+  --help` lists the full write set).
 - **`pont contacts` reads the local session store without connecting**
   (`--sync` connects to refresh). One entry per account: a LID and phone
   known to be the same account are merged, with `lid`, `push_name`,
   `business_name`, `first_name`, `redacted_phone`; `phone_number` is only
   ever a real phone number (it used to carry a LID's digits). The merge is
-  deterministic (phone row before LID row, then JID order); a digits-only
-  name on one address (an entry saved under its own number) is never a
-  name and never hides a real one on the other; when several LIDs claim
-  one phone number and nothing settles which is right, the phone's entry
-  carries no `lid` and each claim is listed on its own, as a LID.
+  deterministic (`@s.whatsapp.net` before legacy `@c.us` before `@lid`,
+  then JID order) and reuses the fetched contact map directly without
+  per-account re-queries, so contacts stored only under `@c.us` keep their
+  names; a digits-only, whitespace-only or `"-"` value on one address is
+  never a name and never hides a real one on the other; when several LIDs
+  claim one phone number and nothing settles which is right, the phone's
+  entry carries no `lid` and each claim is listed on its own, as a LID.
 
 ### Fixed
 
@@ -69,35 +77,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   phone server. Now one row per conversation under its true address; the
   LID↔phone pairs from SenderAlt/RecipientAlt, history sync and push names
   are persisted with their source; the display chain is address-book name
-  on EITHER address → push name → business name; digits are never a name.
-  Unknown sender names are stored as NULL and the read side sees through
-  the legacy `''` (`COALESCE(NULLIF(sender_name,''), l.name)`). Existing
-  rows are not rewritten — the shell cleanup is a separate gated step.
-  A LID mapping is consulted only for an address that states it is a LID:
-  the stored-name tier reads a LID address, or the verified pair's LID for
-  a phone address, and the read-side join applies only to rows whose
-  `sender_jid` ends in `@lid` (or whose sender is a full `@lid` JID). A
-  phone sender whose digits equal somebody else's LID no longer borrows
-  that person's name — the join used to match bare digits, at all three
-  read sites. A legacy row with a bare sender and no `sender_jid` states
-  nothing and is never guessed: such rows no longer borrow a
-  `lid_mappings` name. Both alt addresses a message carries are recorded
-  (an own send holds the sender's own pair and the peer's; the peer's used
-  to be dropped). `getChatName` no longer panics on a JID without a server.
+  on EITHER address → push name → business name; digits, whitespace-only
+  strings and `"-"` are never a name. Duplicate bare and full-JID rows for
+  the same LID in `lid_mappings` normalize to one claim before checking for
+  a contest. Unknown sender names are stored as NULL and the read side sees
+  through the legacy `''` (`COALESCE(NULLIF(sender_name,''), l.name)`).
+  Existing rows are not rewritten — the shell cleanup is a separate gated
+  step. A LID mapping is consulted only for an address that states it is a
+  LID: the stored-name tier reads a LID address, or the verified pair's LID
+  for a phone address, and the read-side join applies only to rows whose
+  `sender_jid` ends in `@lid` (or whose sender is a full `@lid` JID with no
+  `sender_jid`), matching bare and full `@lid` keys across both tables
+  without row fan-out. A phone sender whose digits equal somebody else's LID
+  no longer borrows that person's name — the join used to match bare digits,
+  at all three read sites. A legacy row with a bare sender and no
+  `sender_jid` states nothing and is never guessed: such rows no longer
+  borrow a `lid_mappings` name. Both alt addresses a message carries are
+  recorded (an own send holds the sender's own pair and the peer's; the
+  peer's used to be dropped). `getChatName` no longer panics on a JID
+  without a server.
 
-- **Time windows and the newest-first order compare instants, not stored
+- **Time windows and chronological ordering compare instants, not stored
   text.** `messages.timestamp` is stored as text in the machine's UTC
   offset (a Gulf machine writes `+04:00`), while `--after` / `--before` may
   be given in any offset. Text comparison treated a `+04:00` row as four
   hours later than it is against a `Z` bound — `--before` dropped up to
   four hours of messages and `--after` admitted rows from before the
   bound — and rows stored under different offsets sorted out of
-  chronological order in `messages --all`. Bounds are now inclusive on the
-  instant and the order is by instant (SQLite's date parser on both
-  sides, millisecond resolution); a stored timestamp that parses as no
-  instant is never inside a window and sorts after every dated row.
-  `search` gets the same window and order, and an unparseable bound is a
-  usage error (exit 2) there too instead of a silently unfiltered search.
+  chronological order in `messages --all`, `OldestMessageForChat` (the
+  backfill anchor) and `ListChats` (including its last-message subselects).
+  Bounds are normalized to UTC before binding (so valid RFC3339 offsets
+  beyond SQLite's ±14h limit never turn `julianday()` into NULL), compared
+  inclusively on the instant, and rows are ordered by instant (`julianday()`
+  on both sides, millisecond resolution); a stored timestamp that parses as
+  no instant is never inside a window and sorts after every dated row.
+  `search` gets the same instant window and order, and an invalid
+  `--timeframe` (or unparseable `SearchMessages` bound) is a usage error
+  (exit 2) there too instead of exit 1 or a silently unfiltered search.
 
 ### Deprecated
 

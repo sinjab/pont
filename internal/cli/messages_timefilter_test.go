@@ -33,7 +33,10 @@ func runMessagesCmd(t *testing.T, dir string, args ...string) (string, error) {
 	// variable holds: a `--help` run leaves the command's implicit help flag
 	// set, and every later run through this helper would print help.
 	resetAllCommandFlags()
-	t.Cleanup(resetFlagGlobals)
+	t.Cleanup(func() {
+		resetFlagGlobals()
+		resetAllCommandFlags()
+	})
 
 	oldOut, oldErr := os.Stdout, os.Stderr
 	rOut, wOut, err := os.Pipe()
@@ -139,5 +142,19 @@ func TestMessagesTimeFilterInvalidFailsLoud(t *testing.T) {
 				t.Errorf("error does not name the expected RFC3339 form: %s", msg)
 			}
 		})
+	}
+}
+
+func TestSearchInvalidTimeframeExitsTwo(t *testing.T) {
+	dir := buildFixtureStore(t)
+	out, err := runMessagesCmd(t, dir, "search", "invoice", "--format", "json", "--timeframe", "bogus_preset")
+	if err == nil {
+		t.Fatalf("invalid --timeframe was accepted; stdout: %s", out)
+	}
+	if out != "" {
+		t.Errorf("invalid --timeframe emitted stdout: %q", out)
+	}
+	if code := ExitCode(err); code != 2 {
+		t.Errorf("search --timeframe bogus_preset ExitCode = %d, want 2 (err: %v)", code, err)
 	}
 }

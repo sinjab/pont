@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -46,7 +47,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		var err error
 		after, before, err = ParseTimeframe(searchTimeframe)
 		if err != nil {
-			return err
+			return &usageError{err}
 		}
 	}
 
@@ -61,6 +62,10 @@ func runSearch(cmd *cobra.Command, args []string) error {
 			Limit:   searchLimit,
 		})
 		if err != nil {
+			var invalid *store.InvalidTimeFilterError
+			if errors.As(err, &invalid) {
+				return &usageError{err}
+			}
 			return fmt.Errorf("search failed: %w", err)
 		}
 		return Output(messages)

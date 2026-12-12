@@ -188,6 +188,12 @@ func (c *Client) DisableChatNameBackfill() {
 	c.skipChatNameBackfill.Store(true)
 }
 
+// ChatNameBackfillDisabled reports whether DisableChatNameBackfill was set on
+// this client.
+func (c *Client) ChatNameBackfillDisabled() bool {
+	return c.skipChatNameBackfill.Load()
+}
+
 // IsAuthenticated returns true if there's a stored session.
 func (c *Client) IsAuthenticated() bool {
 	return c.WA.Store.ID != nil

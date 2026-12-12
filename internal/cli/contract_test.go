@@ -139,6 +139,16 @@ func resetFlagGlobals() {
 	whoisOnline, whoisSaveAvatar = false, ""
 	contactsQuery, contactsSync = "", false
 	aliasRemove = false
+	statusFile, statusCaption, statusBackground = "", "", ""
+	authLoginPhone = ""
+	backfillCount, backfillPages, backfillWait = 50, 1, 30*time.Second
+	contextChats, contextMessages = 5, 10
+	deleteChat, doctorConnect, downloadChat = "", false, ""
+	exportOutput, forwardFrom = "", ""
+	pinChat, pinRemove = "", false
+	reactChat, reactRemove = "", false
+	sendFile, sendCaption, sendReplyTo = "", "", ""
+	syncFollow, syncDownloadMedia = false, false
 }
 
 // runFixtureCmd executes the root command in-process against the fixture
@@ -147,6 +157,10 @@ func runFixtureCmd(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	resetFlagGlobals()
 	resetAllCommandFlags() // also cobra-owned flag values (the implicit --help), see runMessagesCmd
+	t.Cleanup(func() {
+		resetFlagGlobals()
+		resetAllCommandFlags()
+	})
 	oldOut, oldErr := os.Stdout, os.Stderr
 	rOut, wOut, err := os.Pipe()
 	if err != nil {

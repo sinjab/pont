@@ -40,17 +40,21 @@ is never invented.
   --save-avatar DIR   with --online: the profile picture as DIR/<number>.jpg;
                       an error if the number is not on WhatsApp or has no picture
 
-What --online writes, exactly:
-  lid_mappings   every LID<->phone pair the answers state, with its source
-                 (is_on_whatsapp or user_info) — pont's ID map, in messages.db
-  the ID map in the session store (session.db)
-                 the same pairs, only where whatsmeow's own LID map does not
-                 know the LID yet
+What --online writes:
+  lid_mappings (messages.db)
+                 every LID<->phone pair learned from a registered IsOnWhatsApp
+                 or GetUserInfo answer, with its source (is_on_whatsapp or
+                 user_info) — pont's ID map
+  session.db     whatsmeow itself writes during the lookup calls: LID<->phone
+                 mappings unconditionally (IsOnWhatsApp / GetUserInfo),
+                 verified business names into the contact store (GetUserInfo
+                 via updateBusinessName), and privacy-token handling
+                 (GetUserInfo / GetProfilePictureInfo may prune expired
+                 privacy tokens)
   DIR/<number>.jpg
                  only with --save-avatar
-Beyond those pairs, nothing else is recorded by the lookup itself. As with
-any connected command, messages WhatsApp delivers while pont is connected are
-ingested into the message store.
+As with any connected command, messages WhatsApp delivers while pont is
+connected are ingested into the message store.
 
 An online report can teach later offline ones: both stores are read offline.`,
 	Args: validateWhoIs,
@@ -59,7 +63,7 @@ An online report can teach later offline ones: both stores are read offline.`,
 
 func init() {
 	rootCmd.AddCommand(whoisCmd)
-	whoisCmd.Flags().BoolVar(&whoisOnline, "online", false, "Also ask WhatsApp (connects without syncing): registration, profile, business profile; records the LID<->phone pairs it learns")
+	whoisCmd.Flags().BoolVar(&whoisOnline, "online", false, "Also ask WhatsApp (connects without syncing): registration, profile, business profile; writes learned LID<->phone pairs and whatsmeow session updates")
 	whoisCmd.Flags().StringVar(&whoisSaveAvatar, "save-avatar", "", "With --online: store the profile picture as DIR/<number>.jpg")
 }
 

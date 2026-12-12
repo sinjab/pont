@@ -71,18 +71,22 @@ func forbidNetwork(t *testing.T) {
 
 // resetAllCommandFlags returns every bound flag variable to its default and
 // forgets Changed, so in-process runs stay independent (process-per-command
-// semantics; cobra binds flags to package globals once at init).
+// semantics; cobra binds flags to package globals once at init). Slice flags
+// (e.g. watch --jid StringArray, DefValue "[]") are cleared via Replace(nil)
+// instead of Set("[]"), which would append the literal "[]".
 func resetAllCommandFlags() {
+	resetOne := func(f *pflag.Flag) {
+		if sv, ok := f.Value.(pflag.SliceValue); ok {
+			_ = sv.Replace(nil)
+		} else {
+			_ = f.Value.Set(f.DefValue)
+		}
+		f.Changed = false
+	}
 	var reset func(*cobra.Command)
 	reset = func(cmd *cobra.Command) {
-		cmd.Flags().VisitAll(func(f *pflag.Flag) {
-			_ = f.Value.Set(f.DefValue)
-			f.Changed = false
-		})
-		cmd.PersistentFlags().VisitAll(func(f *pflag.Flag) {
-			_ = f.Value.Set(f.DefValue)
-			f.Changed = false
-		})
+		cmd.Flags().VisitAll(resetOne)
+		cmd.PersistentFlags().VisitAll(resetOne)
 		for _, child := range cmd.Commands() {
 			reset(child)
 		}
@@ -98,7 +102,10 @@ func runAtDir(t *testing.T, dir string, args ...string) (string, error) {
 	forbidNetwork(t)
 	resetFlagGlobals()
 	resetAllCommandFlags()
-	t.Cleanup(resetFlagGlobals)
+	t.Cleanup(func() {
+		resetFlagGlobals()
+		resetAllCommandFlags()
+	})
 
 	r, w, err := os.Pipe()
 	if err != nil {

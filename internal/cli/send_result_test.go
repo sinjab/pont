@@ -8,9 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
-
 	"github.com/sinjab/pont/internal/whatsapp"
 )
 
@@ -55,18 +52,11 @@ func (f *fakeMessageSender) PinMessage(string, string, bool) (*whatsapp.SendMess
 func runReceiptCommand(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	resetFlagGlobals()
-	sendFile, sendCaption, sendReplyTo = "", "", ""
-	forwardFrom, reactChat, deleteChat, pinChat = "", "", "", ""
-	reactRemove, pinRemove = false, false
-	var resetChanged func(*cobra.Command)
-	resetChanged = func(cmd *cobra.Command) {
-		cmd.Flags().VisitAll(func(flag *pflag.Flag) { flag.Changed = false })
-		for _, child := range cmd.Commands() {
-			resetChanged(child)
-		}
-	}
-	resetChanged(rootCmd)
-	t.Cleanup(resetFlagGlobals)
+	resetAllCommandFlags()
+	t.Cleanup(func() {
+		resetFlagGlobals()
+		resetAllCommandFlags()
+	})
 
 	r, w, err := os.Pipe()
 	if err != nil {

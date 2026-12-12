@@ -133,7 +133,8 @@ auto-sync); calling `pont messages` with neither — or combining `--all` with a
 Window bounds `--after` / `--before` (inclusive) take RFC3339 timestamps —
 `2026-12-03T01:01:57+04:00` is a full example. A value that does not parse
 is a usage error (exit 2), never a silently-unfiltered query. Bounds are
-compared as instants and rows are ordered by instant, so a `Z` bound and a
+compared as instants (millisecond resolution, normalized to UTC before
+querying) and rows are ordered by instant, so a `Z` bound and a
 `+04:00` bound mean the same moment whatever offset the stored messages
 carry. Default output (`--format json`) is one pretty-printed JSON array:
 parse the whole stdout as a single document.
@@ -198,11 +199,15 @@ pont doctor [--connect]
 ```
 
 `whois` is a lookup: offline by default. `--online` connects without
-starting a sync or running the chat-name backfill and records only the
-LID↔phone pairs its answers state — plus the picture file, with
-`--save-avatar` (`pont whois --help` lists the exact write set). `contacts`
-merges a LID and its phone into one entry, in a deterministic order; a
-digits-only name on one address never hides a real name on the other.
+starting a sync or running the chat-name backfill; pont writes learned
+LID↔phone pairs to `lid_mappings` (plus the picture file with
+`--save-avatar`), and whatsmeow also updates `session.db` during the lookup
+(LID mappings unconditionally, verified business names, and privacy-token
+pruning; `pont whois --help` lists the full write set). `contacts` merges a
+LID and its phone into one entry, in a deterministic order; a digits-only
+name on one address never hides a real name on the other, and when several
+LIDs claim one phone number with nothing settling which is right, the phone
+entry carries no `lid` and each contested LID is listed on its own.
 
 ### Watch (live event stream)
 

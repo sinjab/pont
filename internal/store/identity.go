@@ -93,7 +93,7 @@ func pairFromRow(lid string, phone, source sql.NullString) LIDPair {
 func (d *DB) LookupLIDPair(lid string) (LIDPair, bool) {
 	bare, full := lidKeys(lid)
 	var phone, source sql.NullString
-	err := d.Messages.QueryRow(`SELECT phone, source FROM lid_mappings WHERE lid IN (?, ?)`, bare, full).Scan(&phone, &source)
+	err := d.Messages.QueryRow(`SELECT phone, source FROM lid_mappings WHERE lid IN (?, ?) ORDER BY CASE WHEN COALESCE(phone, '') != '' THEN 0 ELSE 1 END, lid LIMIT 1`, bare, full).Scan(&phone, &source)
 	if err != nil {
 		return LIDPair{}, false
 	}
@@ -133,39 +133,116 @@ type IdentityTraffic struct {
 
 // IdentityTraffic counts the messages an identity took part in — sent by
 // either of its addresses, or exchanged with it in a 1:1 thread — and
-// lists the groups it wrote in. ids are the candidate forms of its
-// addresses: bare users and full JIDs, LID and phone alike.
+// lists the groups it wrote in. ids are full JIDs (<phone>@s.whatsapp.net,
+// <phone>@c.us, <lid>@lid); bare digits without a server carry no address
+// class and are ignored. Phone queries never count @lid rows, and LID
+// queries never count @s.whatsapp.net / @c.us rows.
 func (d *DB) IdentityTraffic(ids []string) (IdentityTraffic, error) {
 	var traffic IdentityTraffic
-	var clean []string
-	seen := map[string]bool{}
+	var (
+		phoneUsers []string
+		lidUsers   []string
+		seenPhone  = map[string]bool{}
+		seenLID    = map[string]bool{}
+	)
 	for _, id := range ids {
-		if id == "" || seen[id] {
+		user, server, ok := strings.Cut(id, "@")
+		if !ok || user == "" {
 			continue
 		}
-		seen[id] = true
-		clean = append(clean, id)
+		if i := strings.IndexAny(user, ":."); i > 0 {
+			user = user[:i]
+		}
+		switch server {
+		case "s.whatsapp.net", "c.us":
+			if !seenPhone[user] {
+				seenPhone[user] = true
+				phoneUsers = append(phoneUsers, user)
+			}
+		case "lid":
+			if !seenLID[user] {
+				seenLID[user] = true
+				lidUsers = append(lidUsers, user)
+			}
+		}
 	}
-	if len(clean) == 0 {
+	if len(phoneUsers) == 0 && len(lidUsers) == 0 {
 		return traffic, nil
 	}
 
-	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(clean)), ", ")
-	where := fmt.Sprintf(`(m.sender IN (%s) OR m.sender_jid IN (%s) OR m.chat_jid IN (%s))`, placeholders, placeholders, placeholders)
-	args := make([]any, 0, 3*len(clean))
-	for i := 0; i < 3; i++ {
-		for _, id := range clean {
-			args = append(args, id)
+	var (
+		senderClauses []string
+		senderArgs    []any
+		chatClauses   []string
+		chatArgs      []any
+	)
+	if len(phoneUsers) > 0 {
+		phoneFulls := make([]string, 0, 2*len(phoneUsers))
+		for _, u := range phoneUsers {
+			phoneFulls = append(phoneFulls, u+"@s.whatsapp.net", u+"@c.us")
+		}
+		userPH := sqlPlaceholders(len(phoneUsers))
+		fullPH := sqlPlaceholders(len(phoneFulls))
+		senderClauses = append(senderClauses, fmt.Sprintf(
+			`(m.sender_jid IN (%s) OR (m.sender IN (%s) AND (m.sender_jid LIKE '%%@s.whatsapp.net' OR m.sender_jid LIKE '%%@c.us')) OR (m.sender IN (%s) AND COALESCE(m.sender_jid, '') NOT LIKE '%%@lid'))`,
+			fullPH, userPH, fullPH,
+		))
+		for _, f := range phoneFulls {
+			senderArgs = append(senderArgs, f)
+		}
+		for _, u := range phoneUsers {
+			senderArgs = append(senderArgs, u)
+		}
+		for _, f := range phoneFulls {
+			senderArgs = append(senderArgs, f)
+		}
+		chatClauses = append(chatClauses, fmt.Sprintf(`m.chat_jid IN (%s)`, fullPH))
+		for _, f := range phoneFulls {
+			chatArgs = append(chatArgs, f)
+		}
+	}
+	if len(lidUsers) > 0 {
+		lidFulls := make([]string, 0, len(lidUsers))
+		for _, u := range lidUsers {
+			lidFulls = append(lidFulls, u+"@lid")
+		}
+		userPH := sqlPlaceholders(len(lidUsers))
+		fullPH := sqlPlaceholders(len(lidFulls))
+		senderClauses = append(senderClauses, fmt.Sprintf(
+			`(m.sender_jid IN (%s) OR (m.sender IN (%s) AND m.sender_jid LIKE '%%@lid') OR (m.sender IN (%s) AND COALESCE(m.sender_jid, '') NOT LIKE '%%@s.whatsapp.net' AND COALESCE(m.sender_jid, '') NOT LIKE '%%@c.us'))`,
+			fullPH, userPH, fullPH,
+		))
+		for _, f := range lidFulls {
+			senderArgs = append(senderArgs, f)
+		}
+		for _, u := range lidUsers {
+			senderArgs = append(senderArgs, u)
+		}
+		for _, f := range lidFulls {
+			senderArgs = append(senderArgs, f)
+		}
+		chatClauses = append(chatClauses, fmt.Sprintf(`m.chat_jid IN (%s)`, fullPH))
+		for _, f := range lidFulls {
+			chatArgs = append(chatArgs, f)
 		}
 	}
 
-	if err := d.Messages.QueryRow(`SELECT COUNT(*) FROM messages m WHERE `+where, args...).Scan(&traffic.MessageCount); err != nil {
+	senderWhere := "(" + strings.Join(senderClauses, " OR ") + ")"
+	allClauses := make([]string, 0, len(senderClauses)+len(chatClauses))
+	allClauses = append(allClauses, senderClauses...)
+	allClauses = append(allClauses, chatClauses...)
+	where := "(" + strings.Join(allClauses, " OR ") + ")"
+	whereArgs := make([]any, 0, len(senderArgs)+len(chatArgs))
+	whereArgs = append(whereArgs, senderArgs...)
+	whereArgs = append(whereArgs, chatArgs...)
+
+	if err := d.Messages.QueryRow(`SELECT COUNT(*) FROM messages m WHERE `+where, whereArgs...).Scan(&traffic.MessageCount); err != nil {
 		return traffic, err
 	}
 	// The newest row is read as a row, not as MAX(): the aggregate loses the
 	// column's declared type and comes back as a string.
 	var last sql.NullTime
-	err := d.Messages.QueryRow(`SELECT m.timestamp FROM messages m WHERE `+where+` ORDER BY m.timestamp DESC LIMIT 1`, args...).Scan(&last)
+	err := d.Messages.QueryRow(`SELECT m.timestamp FROM messages m WHERE `+where+` ORDER BY julianday(m.timestamp) DESC LIMIT 1`, whereArgs...).Scan(&last)
 	if err != nil && err != sql.ErrNoRows {
 		return traffic, err
 	}
@@ -173,8 +250,6 @@ func (d *DB) IdentityTraffic(ids []string) (IdentityTraffic, error) {
 		traffic.LastMessageTime = &last.Time
 	}
 
-	senderArgs := args[:2*len(clean)]
-	senderWhere := fmt.Sprintf(`(m.sender IN (%s) OR m.sender_jid IN (%s))`, placeholders, placeholders)
 	rows, err := d.Messages.Query(`SELECT DISTINCT m.chat_jid FROM messages m WHERE m.chat_jid LIKE '%@g.us' AND `+senderWhere+` ORDER BY m.chat_jid`, senderArgs...)
 	if err != nil {
 		return traffic, err
@@ -188,4 +263,8 @@ func (d *DB) IdentityTraffic(ids []string) (IdentityTraffic, error) {
 		traffic.SharedGroups = append(traffic.SharedGroups, group)
 	}
 	return traffic, rows.Err()
+}
+
+func sqlPlaceholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }

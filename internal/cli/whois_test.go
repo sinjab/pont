@@ -216,3 +216,16 @@ func TestWhoisOfflineLeavesTheStoresUntouched(t *testing.T) {
 		t.Fatalf("lid_mappings holds %d rows after whois, want the 3 the fixture wrote", n)
 	}
 }
+
+func TestWhoisOfflineContestedPhoneSurfacesConflicts(t *testing.T) {
+	dir := buildContactsMergeFixture(t)
+	m := whoisJSON(t, dir, "+"+fxContestUser)
+
+	wantField(t, m, "jid", fxContestPN)
+	wantField(t, m, "phone_number", fxContestUser)
+	wantAbsent(t, m, "lid", "pair")
+	wantField(t, m, "conflicts", []any{
+		map[string]any{"lid": fxContestLIDAJ, "phone": fxContestPN, "source": "legacy"},
+		map[string]any{"lid": fxContestLIDBJ, "phone": fxContestPN, "source": "legacy"},
+	})
+}

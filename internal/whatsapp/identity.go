@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"unicode"
 
 	"go.mau.fi/whatsmeow/types"
@@ -130,12 +131,30 @@ func (c *Client) lookupIdentity(jid, alt types.JID) identity {
 	}
 	if !id.pn.IsEmpty() && id.lid.IsEmpty() {
 		// pont's table answers only when the session map is silent, and only
-		// an UNCONTESTED claim counts: when several LIDs claim the phone,
-		// none of them is picked (whois lists them as conflicts).
-		if pairs := c.Store.LIDPairsForPhone(id.pn.User); len(pairs) == 1 {
-			if lid, err := types.ParseJID(pairs[0].LID); err == nil {
-				id.lid = lid.ToNonAD()
+		// an UNCONTESTED claim counts: when several distinct LIDs claim the
+		// phone, none of them is picked (whois lists them as conflicts).
+		// Normalize keys before counting because lid_mappings can hold both
+		// bare ("<digits>") and full ("<digits>@lid") rows for one LID.
+		var sole types.JID
+		contested := false
+		for _, pair := range c.Store.LIDPairsForPhone(id.pn.User) {
+			lid, err := types.ParseJID(pair.LID)
+			if err != nil {
+				continue
 			}
+			lid = lid.ToNonAD()
+			if lid.Server != types.HiddenUserServer || lid.User == "" {
+				continue
+			}
+			if sole.IsEmpty() {
+				sole = lid
+			} else if sole != lid {
+				contested = true
+				break
+			}
+		}
+		if !contested && !sole.IsEmpty() {
+			id.lid = sole
 		}
 	}
 	return id
@@ -183,6 +202,18 @@ func (f ContactFields) Name() (name, source string) {
 	return "", ""
 }
 
+// Merge folds one contact-store record into f without overwriting fields
+// already populated by a higher-precedence address. isName is applied to
+// each name field BEFORE choosing, so a digits-only value on one address
+// never hides a real name on another.
+func (f *ContactFields) Merge(info types.ContactInfo) {
+	f.FullName = firstNonEmpty(f.FullName, namedOrEmpty(info.FullName))
+	f.FirstName = firstNonEmpty(f.FirstName, namedOrEmpty(info.FirstName))
+	f.PushName = firstNonEmpty(f.PushName, namedOrEmpty(info.PushName))
+	f.BusinessName = firstNonEmpty(f.BusinessName, namedOrEmpty(info.BusinessName))
+	f.RedactedPhone = firstNonEmpty(f.RedactedPhone, info.RedactedPhone)
+}
+
 // ContactFieldsOf merges the contact-store records held for an identity's
 // addresses, the phone address first. Either address may be empty. isName
 // is applied to each address BEFORE the two are chosen between: a
@@ -193,11 +224,7 @@ func (c *Client) ContactFieldsOf(pn, lid types.JID) ContactFields {
 	var fields ContactFields
 	for _, jid := range (identity{pn: pn, lid: lid}).jids() {
 		info, _ := c.contact(jid)
-		fields.FullName = firstNonEmpty(fields.FullName, namedOrEmpty(info.FullName))
-		fields.FirstName = firstNonEmpty(fields.FirstName, namedOrEmpty(info.FirstName))
-		fields.PushName = firstNonEmpty(fields.PushName, namedOrEmpty(info.PushName))
-		fields.BusinessName = firstNonEmpty(fields.BusinessName, namedOrEmpty(info.BusinessName))
-		fields.RedactedPhone = firstNonEmpty(fields.RedactedPhone, info.RedactedPhone)
+		fields.Merge(info)
 	}
 	return fields
 }
@@ -208,13 +235,25 @@ func IsPhoneServer(server string) bool {
 	return server == types.DefaultUserServer || server == types.LegacyUserServer
 }
 
+func addressServerRank(server string) int {
+	switch server {
+	case types.DefaultUserServer:
+		return 0
+	case types.LegacyUserServer:
+		return 1
+	default:
+		return 2
+	}
+}
+
 // SortAddressRows orders contact-store rows for a deterministic merge:
-// phone rows first, then lexicographically by JID. The store iterates in
+// phone rows first (@s.whatsapp.net before legacy @c.us), then other
+// addresses, breaking ties lexicographically by JID. The store iterates in
 // random order; nothing downstream may depend on it.
 func SortAddressRows(jids []types.JID) {
 	sort.Slice(jids, func(i, j int) bool {
-		if pi, pj := IsPhoneServer(jids[i].Server), IsPhoneServer(jids[j].Server); pi != pj {
-			return pi
+		if ri, rj := addressServerRank(jids[i].Server), addressServerRank(jids[j].Server); ri != rj {
+			return ri < rj
 		}
 		return jids[i].String() < jids[j].String()
 	})
@@ -229,10 +268,11 @@ func (c *Client) AllContacts(ctx context.Context) (map[types.JID]types.ContactIn
 	return c.WA.Store.Contacts.GetAllContacts(ctx)
 }
 
-// isName reports whether s can be presented as a name: non-empty and not
-// just a phone number or a LID in disguise.
+// isName reports whether s can be presented as a name: non-blank, not the
+// protocol's "-" placeholder, and not just a phone number or a LID in disguise.
 func isName(s string) bool {
-	return s != "" && !isDigitsOnly(s)
+	trimmed := strings.TrimSpace(s)
+	return trimmed != "" && trimmed != "-" && !isDigitsOnly(trimmed)
 }
 
 // isDigitsOnly reports whether s is merely an address — "12025550102",
@@ -287,7 +327,7 @@ func (c *Client) resolveNameWithAlt(jid, alt types.JID, eventPushName string) (s
 	if isName(fields.FullName) {
 		return fields.FullName, NameSourceContact
 	}
-	if isName(eventPushName) && eventPushName != "-" {
+	if isName(eventPushName) {
 		return eventPushName, NameSourcePush
 	}
 	if isName(fields.PushName) {

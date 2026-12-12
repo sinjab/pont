@@ -173,3 +173,128 @@ func TestSearchMessagesWindowAndOrderAreOffsetAware(t *testing.T) {
 		}
 	}
 }
+
+// TestWindowBoundsNormalizeExtremeOffsetsToUTC: RFC3339 permits offsets up
+// to +/-23:59, whereas SQLite's julianday() rejects offsets beyond +/-14:00
+// with NULL (which would silently turn the window empty). Normalizing parsed
+// bounds to UTC before binding ensures every valid RFC3339 bound works.
+func TestWindowBoundsNormalizeExtremeOffsetsToUTC(t *testing.T) {
+	db := newOffsetDB(t)
+	insertAt(t, db, "E1", queryFixtureTime(t, "2026-12-02T18:30:00Z")) // before window
+	insertAt(t, db, "E2", queryFixtureTime(t, "2026-12-02T20:00:00Z")) // inside
+	insertAt(t, db, "E3", queryFixtureTime(t, "2026-12-03T01:00:00Z")) // after window
+
+	// 2026-12-03T10:00:00+15:00 == 2026-12-02T19:00:00Z
+	// 2026-12-02T09:00:00-15:00 == 2026-12-03T00:00:00Z
+	const (
+		afterExtreme  = "2026-12-03T10:00:00+15:00"
+		beforeExtreme = "2026-12-02T09:00:00-15:00"
+	)
+	rows, err := db.ListMessages(ListMessagesOptions{After: afterExtreme, Before: beforeExtreme})
+	if err != nil {
+		t.Fatalf("ListMessages extreme offsets: %v", err)
+	}
+	if got := strings.Join(msgIDs(rows), " "); got != "E2" {
+		t.Errorf("ListMessages with +/-15:00 bounds = [%s], want [E2]", got)
+	}
+
+	hits, err := db.SearchMessages(SearchMessagesOptions{Query: "offset", After: afterExtreme, Before: beforeExtreme})
+	if err != nil {
+		t.Fatalf("SearchMessages extreme offsets: %v", err)
+	}
+	if got := strings.Join(msgIDs(hits), " "); got != "E2" {
+		t.Errorf("SearchMessages with +/-15:00 bounds = [%s], want [E2]", got)
+	}
+}
+
+// TestWindowBoundsMillisecondPrecision verifies the documented millisecond
+// resolution of julianday()-based window comparisons and ordering.
+func TestWindowBoundsMillisecondPrecision(t *testing.T) {
+	db := newOffsetDB(t)
+	insertAt(t, db, "MS1", queryFixtureTime(t, "2026-12-02T19:30:00.100Z"))
+	insertAt(t, db, "MS2", queryFixtureTime(t, "2026-12-02T23:30:00.101+04:00")) // 19:30:00.101Z (1ms later)
+	insertAt(t, db, "MS3", queryFixtureTime(t, "2026-12-02T19:30:00.102Z"))       // 1ms later again
+
+	rows, err := db.ListMessages(ListMessagesOptions{
+		After:  "2026-12-02T19:30:00.101Z",
+		Before: "2026-12-02T19:30:00.101Z",
+	})
+	if err != nil {
+		t.Fatalf("millisecond window: %v", err)
+	}
+	if got := strings.Join(msgIDs(rows), " "); got != "MS2" {
+		t.Errorf("millisecond window = [%s], want [MS2]", got)
+	}
+
+	all, err := db.ListMessages(ListMessagesOptions{})
+	if err != nil {
+		t.Fatalf("millisecond order: %v", err)
+	}
+	if got := strings.Join(msgIDs(all), " "); got != "MS3 MS2 MS1" {
+		t.Errorf("millisecond order = [%s], want [MS3 MS2 MS1]", got)
+	}
+}
+
+// TestOldestMessageForChatOrdersByInstantNotText: backfill anchors before the
+// earliest instant in the chat, even when rows carry mixed UTC offsets or an
+// undated row is present.
+func TestOldestMessageForChatOrdersByInstantNotText(t *testing.T) {
+	db := newOffsetDB(t)
+	//               stored as                     instant (UTC)
+	insertAt(t, db, "OLD-1", queryFixtureTime(t, "2026-12-02T22:30:00+04:00")) // 18:30Z — truly oldest
+	insertAt(t, db, "OLD-2", queryFixtureTime(t, "2026-12-02T19:00:00Z"))      // 19:00Z
+	insertAt(t, db, "OLD-3", queryFixtureTime(t, "2026-12-02T14:30:00-05:00")) // 19:30Z — earliest wall-clock text!
+	insertAt(t, db, "OLD-UNDATED", "not-a-time")
+
+	oldest, err := db.OldestMessageForChat(tDirect)
+	if err != nil {
+		t.Fatalf("OldestMessageForChat: %v", err)
+	}
+	if oldest.ID != "OLD-1" {
+		t.Errorf("OldestMessageForChat = %s (ts=%v), want OLD-1 (18:30Z)", oldest.ID, oldest.Timestamp)
+	}
+}
+
+// TestListChatsOrdersChatsAndLastMessageByInstant: both chat ordering and the
+// per-chat last_message/last_sender subselects compare instants, not text.
+func TestListChatsOrdersChatsAndLastMessageByInstant(t *testing.T) {
+	db := newOffsetDB(t)
+	const chatOther = "12025550199@s.whatsapp.net"
+
+	// tDirect has an earlier UTC instant (21:00Z) with a LATER wall-clock text (Dec 3 01:00+04:00).
+	// chatOther has a later UTC instant (23:00Z) with an EARLIER wall-clock text (Dec 2 18:00-05:00).
+	if _, err := db.Messages.Exec(`UPDATE chats SET last_message_time = ? WHERE jid = ?`,
+		queryFixtureTime(t, "2026-12-03T01:00:00+04:00"), tDirect); err != nil {
+		t.Fatalf("update tDirect: %v", err)
+	}
+	if _, err := db.Messages.Exec(`INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)`,
+		chatOther, "Other Chat", queryFixtureTime(t, "2026-12-02T18:00:00-05:00")); err != nil {
+		t.Fatalf("insert chatOther: %v", err)
+	}
+
+	// Within chatOther, M-NEW (23:00Z) has earlier wall-clock text than M-OLD (21:00Z).
+	if _, err := db.Messages.Exec(
+		`INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) VALUES (?, ?, ?, ?, ?, 0)`,
+		"M-OLD", chatOther, "sender-old", "older msg", queryFixtureTime(t, "2026-12-03T01:00:00+04:00")); err != nil {
+		t.Fatalf("insert M-OLD: %v", err)
+	}
+	if _, err := db.Messages.Exec(
+		`INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) VALUES (?, ?, ?, ?, ?, 1)`,
+		"M-NEW", chatOther, "sender-new", "newer msg", queryFixtureTime(t, "2026-12-02T18:00:00-05:00")); err != nil {
+		t.Fatalf("insert M-NEW: %v", err)
+	}
+
+	chats, err := db.ListChats(ListChatsOptions{})
+	if err != nil {
+		t.Fatalf("ListChats: %v", err)
+	}
+	if len(chats) != 2 || chats[0].JID != chatOther || chats[1].JID != tDirect {
+		t.Fatalf("ListChats order = %+v, want [%s, %s]", chats, chatOther, tDirect)
+	}
+	if chats[0].LastMessage == nil || *chats[0].LastMessage != "newer msg" ||
+		chats[0].LastSender == nil || *chats[0].LastSender != "sender-new" ||
+		chats[0].LastIsFromMe == nil || !*chats[0].LastIsFromMe {
+		t.Errorf("chatOther last message = (%v, %v, %v), want ('newer msg', 'sender-new', true)",
+			chats[0].LastMessage, chats[0].LastSender, chats[0].LastIsFromMe)
+	}
+}

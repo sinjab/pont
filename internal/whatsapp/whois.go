@@ -28,9 +28,11 @@ const maxAvatarBytes = 20 << 20
 type WhoIsOptions struct {
 	// Online asks WhatsApp (connects, but starts no sync and runs no
 	// chat-name backfill): registration, profile, business profile, and
-	// the picture when SaveAvatarDir is set. It writes the LID<->phone
-	// pairs the answers state to pont's lid_mappings and, where it does
-	// not know the LID yet, to the session store's ID map.
+	// the picture when SaveAvatarDir is set. Pont records the LID<->phone
+	// pairs learned from registered answers in lid_mappings; whatsmeow
+	// itself also updates session.db during the lookup calls (LID mappings
+	// unconditionally, verified business names via updateBusinessName, and
+	// privacy-token handling/pruning).
 	Online bool
 	// SaveAvatarDir, with Online, stores the profile picture as
 	// DIR/<phone or LID user>.jpg. A number that is not on WhatsApp, or
@@ -178,7 +180,11 @@ func (c *Client) whoIsFill(res *WhoIsResult, jid types.JID) {
 	}
 	res.MessageCount, res.LastMessageTime, res.SharedGroups = 0, nil, nil
 	if c.Store != nil {
-		traffic, err := c.Store.IdentityTraffic([]string{id.lid.User, id.lid.String(), id.pn.User, id.pn.String()})
+		var ids []string
+		for _, j := range id.jids() {
+			ids = append(ids, j.String())
+		}
+		traffic, err := c.Store.IdentityTraffic(ids)
 		if err != nil {
 			c.warn("whois: traffic lookup failed", "err", err)
 			return
@@ -189,19 +195,27 @@ func (c *Client) whoIsFill(res *WhoIsResult, jid types.JID) {
 
 // whoIsPair picks the pair the report rests on — pont's sourced row when it
 // agrees with the session map, else the session map's — and lists every
-// other claim touching the LID or a phone claimed for it.
+// other claim touching the LID or a phone claimed for it. When the pair is
+// unresolved (e.g. a contested phone with two LID claims and a silent
+// session map), every claim on the phone is still surfaced in conflicts.
 func (c *Client) whoIsPair(id identity) (*store.LIDPair, []store.LIDPair) {
-	if id.lid.IsEmpty() || c.Store == nil {
+	if c.Store == nil || (id.lid.IsEmpty() && id.pn.IsEmpty()) {
 		return nil, nil
 	}
-	row, hasRow := c.Store.LookupLIDPair(id.lid.User)
-	var base *store.LIDPair
-	switch {
-	case hasRow && row.Phone != "" && (id.pn.IsEmpty() || row.Phone == id.pn.String()):
-		row.LID = id.lid.String()
-		base = &row
-	case !id.pn.IsEmpty():
-		base = &store.LIDPair{LID: id.lid.String(), Phone: id.pn.String(), Source: PairSourceSessionMap}
+	var (
+		row    store.LIDPair
+		hasRow bool
+		base   *store.LIDPair
+	)
+	if !id.lid.IsEmpty() {
+		row, hasRow = c.Store.LookupLIDPair(id.lid.User)
+		switch {
+		case hasRow && row.Phone != "" && (id.pn.IsEmpty() || row.Phone == id.pn.String()):
+			row.LID = id.lid.String()
+			base = &row
+		case !id.pn.IsEmpty():
+			base = &store.LIDPair{LID: id.lid.String(), Phone: id.pn.String(), Source: PairSourceSessionMap}
+		}
 	}
 	claims := map[string]store.LIDPair{}
 	add := func(p store.LIDPair) {
@@ -213,6 +227,9 @@ func (c *Client) whoIsPair(id identity) (*store.LIDPair, []store.LIDPair) {
 		add(row)
 	}
 	var phones []string
+	if !id.pn.IsEmpty() {
+		phones = append(phones, id.pn.User)
+	}
 	if base != nil {
 		phones = append(phones, userOf(base.Phone))
 	}
@@ -239,7 +256,10 @@ func (c *Client) whoIsPair(id identity) (*store.LIDPair, []store.LIDPair) {
 		if conflicts[i].LID != conflicts[j].LID {
 			return conflicts[i].LID < conflicts[j].LID
 		}
-		return conflicts[i].Phone < conflicts[j].Phone
+		if conflicts[i].Phone != conflicts[j].Phone {
+			return conflicts[i].Phone < conflicts[j].Phone
+		}
+		return conflicts[i].Source < conflicts[j].Source
 	})
 	return base, conflicts
 }
@@ -260,10 +280,21 @@ func (c *Client) whoIsOnline(ctx context.Context, id identity, res *WhoIsResult,
 		if len(answers) > 0 {
 			a := answers[0]
 			res.OnWhatsApp = &a.IsIn
-			if a.VerifiedName != nil {
-				res.VerifiedName = a.VerifiedName.Details.GetVerifiedName()
+			if a.IsIn {
+				if a.VerifiedName != nil && a.VerifiedName.Details != nil {
+					res.VerifiedName = a.VerifiedName.Details.GetVerifiedName()
+				}
+				c.recordLIDPair(a.JID, a.PhoneNumber, store.LIDSourceIsOnWhatsApp)
+				var learned types.JID
+				if a.JID.Server == types.HiddenUserServer && IsPhoneServer(a.PhoneNumber.Server) && a.PhoneNumber.User == id.pn.User {
+					learned = a.JID
+				}
+				refreshed := c.lookupIdentity(id.pn, learned)
+				if refreshed.lid.IsEmpty() && !id.lid.IsEmpty() {
+					refreshed.lid = id.lid
+				}
+				id = refreshed
 			}
-			c.recordLIDPair(a.JID, a.PhoneNumber, store.LIDSourceIsOnWhatsApp)
 		}
 	}
 	// IsOnWhatsApp said the number is not registered: there is no account

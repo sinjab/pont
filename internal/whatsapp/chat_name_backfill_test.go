@@ -32,19 +32,27 @@ func TestChatNameBackfillCanBeDisabled(t *testing.T) {
 		}
 		return name
 	}
-	syncDone := &events.HistorySync{Data: &waHistorySync.HistorySync{Progress: protoUint32(100)}}
+	for _, tc := range []struct {
+		name string
+		evt  any
+	}{
+		{"HistorySync progress=100", &events.HistorySync{Data: &waHistorySync.HistorySync{Progress: protoUint32(100)}}},
+		{"OfflineSyncCompleted", &events.OfflineSyncCompleted{Count: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Control: on an ordinary connection the pass runs and relabels the row.
+			plain := seed(t)
+			plain.handleEvent(tc.evt)
+			if got := nameOf(t, plain); got != "Fixture Peer" {
+				t.Fatalf("control: chat name = %q after %s, want the resolved name", got, tc.name)
+			}
 
-	// Control: on an ordinary connection the pass runs and relabels the row.
-	plain := seed(t)
-	plain.handleEvent(syncDone)
-	if got := nameOf(t, plain); got != "Fixture Peer" {
-		t.Fatalf("control: chat name = %q after a completed sync, want the resolved name", got)
-	}
-
-	off := seed(t)
-	off.DisableChatNameBackfill()
-	off.handleEvent(syncDone)
-	if got := nameOf(t, off); got != "" {
-		t.Fatalf("chat name = %q after a completed sync with the backfill disabled, want it untouched", got)
+			off := seed(t)
+			off.DisableChatNameBackfill()
+			off.handleEvent(tc.evt)
+			if got := nameOf(t, off); got != "" {
+				t.Fatalf("chat name = %q after %s with the backfill disabled, want it untouched", got, tc.name)
+			}
+		})
 	}
 }

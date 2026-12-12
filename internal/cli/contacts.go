@@ -62,9 +62,11 @@ func runContacts(cmd *cobra.Command, args []string) error {
 // listContacts merges the session's contact rows into one entry per
 // account — a phone row and the LID row of the same person become one —
 // and names each through the chain. The store iterates in random order,
-// so nothing here may depend on it. Rows are visited phone-first and in
-// JID order; the fields come from ContactFieldsOf (phone address, then
-// LID); and an account's LID is decided by its PHONE address alone
+// so nothing here may depend on it. Rows are visited phone-first
+// (@s.whatsapp.net, then legacy @c.us, then @lid) and in JID order; the
+// fields are merged directly from the ContactInfo values AllContacts
+// already fetched (no per-account re-query, and legacy @c.us rows keep
+// their names); and an account's LID is decided by its PHONE address alone
 // (LookupIdentity: the session map's answer, else a claim no other LID
 // contests). A LID the phone does not acknowledge is not merged: it is
 // listed on its own, without the phone number it merely claims.
@@ -75,21 +77,20 @@ func listContacts(ctx context.Context, client *whatsapp.Client, query string) ([
 	}
 
 	// An entry in the making: the phone address when it is known (JID and
-	// phone_number), and the LID when the PHONE address says it is its own.
-	type account struct{ pn, lid types.JID }
-
-	jids := make([]types.JID, 0, len(contacts))
-	seen := make(map[types.JID]bool, len(contacts))
-	for jid := range contacts {
-		jid = jid.ToNonAD()
-		if !seen[jid] {
-			seen[jid] = true
-			jids = append(jids, jid)
-		}
+	// phone_number), the LID when the PHONE address says it is its own,
+	// and the merged contact fields from every row belonging to it.
+	type account struct {
+		pn, lid types.JID
+		fields  whatsapp.ContactFields
 	}
-	whatsapp.SortAddressRows(jids)
 
-	byPhone := make(map[string]*account, len(jids))
+	rawJIDs := make([]types.JID, 0, len(contacts))
+	for jid := range contacts {
+		rawJIDs = append(rawJIDs, jid)
+	}
+	whatsapp.SortAddressRows(rawJIDs)
+
+	byPhone := make(map[string]*account, len(rawJIDs))
 	byLID := make(map[string]*account)
 	phoneAccount := func(pn types.JID) *account {
 		acct := byPhone[pn.User]
@@ -99,21 +100,33 @@ func listContacts(ctx context.Context, client *whatsapp.Client, query string) ([
 		}
 		return acct
 	}
+	lidAccount := func(lid types.JID) *account {
+		acct := byLID[lid.User]
+		if acct == nil {
+			acct = &account{lid: lid}
+			byLID[lid.User] = acct
+		}
+		return acct
+	}
 	// acknowledged is the LID a phone address itself resolves to, so each
 	// phone is asked once.
 	acknowledged := make(map[string]types.JID)
-	for _, jid := range jids {
+	for _, rawJID := range rawJIDs {
+		info := contacts[rawJID]
+		jid := rawJID.ToNonAD()
 		pn, lid := client.LookupIdentity(jid)
 		switch {
 		case whatsapp.IsPhoneServer(jid.Server):
 			if pn.IsEmpty() {
 				continue
 			}
-			phoneAccount(pn).lid = lid // the only place an account's LID is set from a phone row
+			acct := phoneAccount(pn)
+			acct.lid = lid // the only place an account's LID is set from a phone row
+			acct.fields.Merge(info)
 		case lid.IsEmpty():
 			continue // not an account address (a group, a channel, ...)
 		case pn.IsEmpty():
-			byLID[lid.User] = &account{lid: lid} // a LID with no known phone
+			lidAccount(lid).fields.Merge(info) // a LID with no known phone
 		default:
 			owner, asked := acknowledged[pn.User]
 			if !asked {
@@ -121,16 +134,18 @@ func listContacts(ctx context.Context, client *whatsapp.Client, query string) ([
 				acknowledged[pn.User] = owner
 			}
 			if owner == lid {
-				phoneAccount(pn).lid = lid
+				acct := phoneAccount(pn)
+				acct.lid = lid
+				acct.fields.Merge(info)
 			} else {
-				byLID[lid.User] = &account{lid: lid} // contested or contradicted: not merged
+				lidAccount(lid).fields.Merge(info) // contested or contradicted: not merged
 			}
 		}
 	}
 
 	result := make([]store.Contact, 0, len(byPhone)+len(byLID))
 	emit := func(acct *account) {
-		fields := client.ContactFieldsOf(acct.pn, acct.lid)
+		fields := acct.fields
 		c := store.Contact{
 			FirstName:     fields.FirstName,
 			PushName:      fields.PushName,
