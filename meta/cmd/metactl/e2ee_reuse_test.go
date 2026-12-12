@@ -120,3 +120,34 @@ func TestConnectFailure415NamesTheReregisterRemedy(t *testing.T) {
 		t.Fatal("other codes must also produce an error")
 	}
 }
+
+// The send-id mask mirrors mautrix-meta handlematrix.go: the raw epoch otid
+// carries 5 random platform bits the server rejects (consult 2A65E297).
+func TestMakeWAMessageIDMasksPlatformBits(t *testing.T) {
+	const bits = int64(0x1f << 17)
+	otid := int64(0x1234567890abcdef)
+	got := makeWAMessageID(otid)
+	want := strconv.FormatInt(otid&^bits, 10)
+	if got != want {
+		t.Fatalf("makeWAMessageID(%#x) = %s, want %s", otid, got, want)
+	}
+	if v, _ := strconv.ParseInt(got, 10, 64); v&bits != 0 {
+		t.Fatalf("platform bits not cleared: %#x", v&bits)
+	}
+}
+
+// The target resolver accepts a numeric peer FBID and refuses garbage; a
+// thread key passed by mistake is caught DOWNSTREAM by the zero-device
+// preflight (consult 6D1AD4B6/4650CA97: 1:1 target = peer FBID, and a
+// non-person id yields GetUserDevices == 0 → NOT-SENT).
+func TestResolveE2EETarget(t *testing.T) {
+	if _, err := resolveE2EETarget("not-a-number"); err == nil {
+		t.Fatal("garbage must fail closed")
+	}
+	if _, err := resolveE2EETarget(""); err == nil {
+		t.Fatal("empty must fail closed")
+	}
+	if v, err := resolveE2EETarget("835635026049357"); err != nil || v != 835635026049357 {
+		t.Fatalf("a numeric peer FBID must resolve: %v %v", v, err)
+	}
+}

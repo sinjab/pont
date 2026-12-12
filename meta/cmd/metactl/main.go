@@ -10,13 +10,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -48,7 +48,8 @@ const usage = `usage:
   metactl ig-threads  <ig-cookies.json>
   metactl ig-messages <ig-cookies.json> <thread_key-or-igid>
   metactl send         <cookies.json> <thread_key> <text>  # one shot, no retry
-  metactl e2ee-send    <cookies.json> <thread_key> <text>  # E2EE thread send (companion device)
+  metactl e2ee-send    <cookies.json> <peer-fbid> <text>  # E2EE 1:1 send to the PEER's FBID (companion device)
+  metactl search       <cookies.json> <query>  # read-only user search (fbid + name) for e2ee-send
   metactl e2ee-prepare <cookies.json> [--re-register]  # verify E2EE companion device (waits for server auth); --re-register replaces a dead device
   metactl watch        <cookies.json>  # JSONL live events until Ctrl-C`
 
@@ -98,8 +99,19 @@ func main() {
 			fmt.Fprintln(os.Stderr, usage)
 			os.Exit(2)
 		}
-		threadKey = mustInt(os.Args[3])
-		sendE2EEText(cookiePath, threadKey, os.Args[4])
+		peer, rerr := resolveE2EETarget(os.Args[3])
+		if rerr != nil {
+			fmt.Fprintln(os.Stderr, "NOT-SENT:", rerr)
+			os.Exit(1)
+		}
+		sendE2EEText(cookiePath, peer, os.Args[4])
+		return
+	case "search":
+		if len(os.Args) < 4 {
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
+		searchUsers(cookiePath, os.Args[3])
 		return
 	case "e2ee-prepare":
 		e2eePrepare(cookiePath, len(os.Args) > 3 && os.Args[3] == "--re-register")
@@ -503,6 +515,91 @@ func loadOrCreateE2EEDevice(ctx context.Context, log zerolog.Logger, client *mes
 // remedy is delete + re-register). e2ee.Connect() returning nil proves
 // NOTHING (3-lane consult E6D11F39/454E5A54/9FA91242, Dec 12 2026: the old
 // prepare printed a false "e2ee-ready" that way).
+// makeWAMessageID masks the web stanza-ID platform bits off an epoch OTID,
+// mirroring mautrix-meta's handlematrix.go (the raw otid carries 5 random
+// platform bits the server rejects; consult 2A65E297/4650CA97, Dec 12 2026).
+func makeWAMessageID(otid int64) string {
+	const webStanzaIDPlatformBits = 0x1f << 17
+	return strconv.FormatInt(otid&^webStanzaIDPlatformBits, 10)
+}
+
+// resolveE2EETarget picks the send target for an e2ee-send invocation: a
+// peer FBID (the ONLY valid 1:1 target — consult 6D1AD4B6/2A65E297/4650CA97
+// unanimous: for ENCRYPTED_OVER_WA_ONE_TO_ONE the WA-side id IS the peer's
+// FBID; the 16-digit /e2ee/t/ key is a browser-local thread id, and sending
+// to it is a guaranteed 405 not-allowed). Fails CLOSED: a thread key with no
+// peer resolution is an error, never a fallback.
+func resolveE2EETarget(rawArg string) (int64, error) {
+	id, err := strconv.ParseInt(rawArg, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, fmt.Errorf("%q is not a peer FBID — run `metactl search <cookies> <name>` to resolve the person, then e2ee-send <cookies> <fbid> <text>", rawArg)
+	}
+	return id, nil
+}
+
+// searchUsers is a read-only user search: SearchUserTask → name + FBID rows
+// (the lane the bridge's own ResolveIdentifier uses). No mark-read, no
+// thread mutation.
+func searchUsers(cookiePath, query string) {
+	log := zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: "15:04:05"}).With().Timestamp().Logger()
+	zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	ck := loadCookies(log, cookiePath)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	client := messagix.NewClient(ck, log, &messagix.Config{})
+	connected := make(chan struct{})
+	var connOnce sync.Once
+	client.SetEventHandler(func(_ context.Context, evt any) {
+		if tbl, ok := evt.(*table.LSTable); ok {
+			client.PostHandlePublishResponse(tbl)
+		}
+		if _, ok := evt.(*messagix.ConnectedEvent); ok {
+			connOnce.Do(func() { close(connected) })
+		}
+	})
+	if _, _, err := client.LoadMessagesPage(ctx); err != nil {
+		log.Fatal().Msgf("LoadMessagesPage: %v", err)
+	}
+	if err := client.Connect(ctx); err != nil {
+		log.Fatal().Msgf("connect: %v", err)
+	}
+	defer client.Disconnect()
+	select {
+	case <-connected:
+	case <-time.After(15 * time.Second):
+		log.Fatal().Msg("socket never connected")
+	case <-ctx.Done():
+		log.Fatal().Msg("interrupted")
+	}
+	task := &socket.SearchUserTask{
+		Query: query,
+		SupportedTypes: []table.SearchType{
+			table.SearchTypeContact, table.SearchTypeGroup, table.SearchTypePage, table.SearchTypeNonContact,
+		},
+		SurfaceType: 5,
+	}
+	resp, err := client.ExecuteTasks(ctx, task)
+	if err != nil {
+		log.Fatal().Msgf("search: %v", err)
+	}
+	if raw, err := json.Marshal(client.GetCookies()); err == nil {
+		_ = os.WriteFile(cookiePath, raw, 0o600)
+	}
+	fmt.Println("fbid\tname\tcan_message\te2ee_default\tcutover\tcontext")
+	for _, r := range resp.LSInsertSearchResult {
+		fbid := r.GetFBID()
+		if fbid == 0 || !r.ThreadType.IsOneToOne() {
+			continue
+		}
+		canMsg := r.CanViewerMessage || (r.OtherUserId != 0 && r.BlockedByViewerStatus == 0)
+		ctx := r.ContextLine
+		if len(ctx) > 60 {
+			ctx = ctx[:60]
+		}
+		fmt.Printf("%d\t%s\t%v\t%v\t%v\t%s\n", fbid, r.DisplayName, canMsg, r.DefaultE2eeThreadOneToOne, r.HasCutoverThread, ctx)
+	}
+}
+
 // classifyConnectFailure maps an async E2EE connect-failure reason to its
 // typed error (415 names the bridge's delete-and-reregister remedy).
 func classifyConnectFailure(reason events.ConnectFailureReason) error {
@@ -636,86 +733,21 @@ func e2eePrepare(cookiePath string, reRegister bool) {
 // server rejects it on E2EE threads ("Couldn't send", live Dec 12 2026). The
 // message shape mirrors mautrix-meta's bridge text path
 // (pkg/msgconv/to-whatsapp.go: ConsumerApplication -> Content -> MessageText).
-func sendE2EEText(cookiePath string, threadKey int64, text string) {
+func sendE2EEText(cookiePath string, peerArg int64, text string) {
 	log := zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: "15:04:05"}).With().Timestamp().Logger()
-	zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	if os.Getenv("PONT_META_LOG") == "debug" || os.Getenv("PONT_META_LOG") == "trace" {
+		zerolog.SetGlobalLevel(zerolog.DebugLevel)
+	} else {
+		zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	}
 	ck := loadCookies(log, cookiePath)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Hybrid E2EE threads carry TWO ids: the Lightspeed ThreadKey (what the
-	// URL/inbox shows) and a separate WA-side ThreadJID the encrypted send
-	// must target. The bridge harvests ThreadKey→ThreadJID mappings from
-	// Lightspeed sync tables (handlemeta.go waThreadMap) — so the send
-	// path DOES need the Lightspeed socket (registration does not).
 	client := messagix.NewClient(ck, log, &messagix.Config{})
-	hybrid := make(chan int64, 8)
-	dump := os.Getenv("PONT_META_DUMP_TABLES") != ""
-	var dumpMu sync.Mutex
-	connected := make(chan struct{})
-	var connOnce sync.Once
-	client.SetEventHandler(func(_ context.Context, evt any) {
-		if tbl, ok := evt.(*table.LSTable); ok {
-			client.PostHandlePublishResponse(tbl)
-			if dump {
-				dumpMu.Lock()
-				if j, err := json.Marshal(tbl); err == nil {
-					if strings.Contains(string(j), strconv.FormatInt(threadKey, 10)) {
-						fmt.Fprintf(os.Stderr, "TABLE %s\n", string(j)[:min(400, len(j))])
-					}
-				}
-				dumpMu.Unlock()
-			}
-			for _, m := range tbl.LSVerifyHybridThreadExists {
-				if m.ThreadKey == threadKey && m.ThreadJID != 0 {
-					select {
-					case hybrid <- m.ThreadJID:
-					default:
-					}
-				}
-			}
-			for _, m := range tbl.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID {
-				if m.ThreadKey == threadKey && m.ThreadJID != 0 {
-					select {
-					case hybrid <- m.ThreadJID:
-					default:
-					}
-				}
-			}
-		}
-		if _, ok := evt.(*messagix.ConnectedEvent); ok {
-			connOnce.Do(func() { close(connected) })
-		}
-	})
 	if _, _, err := client.LoadMessagesPage(ctx); err != nil {
 		log.Fatal().Msgf("LoadMessagesPage: %v", err)
-	}
-	if err := client.Connect(ctx); err != nil {
-		log.Fatal().Msgf("connect: %v", err)
-	}
-	defer client.Disconnect()
-	select {
-	case <-connected:
-	case <-time.After(15 * time.Second):
-		log.Fatal().Msg("socket never connected")
-	case <-ctx.Done():
-		log.Fatal().Msg("interrupted")
-	}
-	// Request THIS thread's history (CreateThreadTask, same lane as the
-	// messages verb) — the response tables carry the hybrid
-	// ThreadKey→ThreadJID mapping for the thread (bridge: waThreadMap from
-	// LSVerifyHybridThreadExists / LSUpdateThreadAuthorityAndMapping).
-	if _, err := client.ExecuteTasks(ctx, &socket.CreateThreadTask{ThreadFBID: threadKey, SyncGroup: 1}); err != nil {
-		log.Warn().Err(err).Msg("CreateThreadTask (mapping fetch)")
-	}
-	peerUser := threadKey
-	select {
-	case jid := <-hybrid:
-		peerUser = jid
-		log.Info().Int64("thread_key", threadKey).Int64("thread_jid", jid).Msg("hybrid thread mapping")
-	case <-time.After(12 * time.Second):
-		log.Warn().Int64("thread_key", threadKey).Msg("no hybrid mapping seen — sending to the thread key itself")
 	}
 	fbid := ck.GetUserID()
 	dev, err := loadOrCreateE2EEDevice(ctx, log, client, fbid)
@@ -736,7 +768,17 @@ func sendE2EEText(cookiePath string, threadKey int64, text string) {
 		_ = os.WriteFile(cookiePath, raw, 0o600)
 	}
 
-	chatJID := waTypes.JID{User: strconv.FormatInt(peerUser, 10), Server: waTypes.MessengerServer}
+	// 1:1 E2EE target = the PEER's FBID (consult 6D1AD4B6/2A65E297/4650CA97
+	// unanimous; a /e2ee/t/ thread key is NOT a valid recipient). Preflight
+	// the device list: zero devices = the id is not a messageable user.
+	chatJID := waTypes.JID{User: strconv.FormatInt(peerArg, 10), Server: waTypes.MessengerServer}
+	devices, err := e2ee.GetUserDevices(ctx, []waTypes.JID{chatJID.ToNonAD()})
+	if err != nil || len(devices) == 0 {
+		fmt.Fprintf(os.Stderr, "NOT-SENT: peer %d is not E2EE-addressable (devices=%d, err=%v) — resolve the person with `metactl search`\n", peerArg, len(devices), err)
+		os.Exit(1)
+	}
+	log.Info().Int64("peer", peerArg).Int("devices", len(devices)).Msg("peer devices confirmed")
+
 	msg := &waConsumerApplication.ConsumerApplication{
 		Payload: &waConsumerApplication.ConsumerApplication_Payload{
 			Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{
@@ -750,11 +792,18 @@ func sendE2EEText(cookiePath string, threadKey int64, text string) {
 	}
 	otid := methods.GenerateEpochID()
 	resp, err := e2ee.SendFBMessage(ctx, chatJID, msg, nil, whatsmeow.SendRequestExtra{
-		ID: strconv.FormatInt(otid, 10),
+		ID: makeWAMessageID(otid),
 	})
 	if err != nil {
-		// The write MAY have landed — re-read the thread (or the web row)
-		// before any retry; never blind-retry.
+		if errors.Is(err, whatsmeow.ErrServerReturnedError) {
+			// The bridge maps this to "certain non-delivery"
+			// (mautrix-meta connector/errors.go wrapMetaError): the server
+			// rejected the stanza — nothing was delivered.
+			fmt.Fprintf(os.Stderr, "REJECTED: %v\n", err)
+			os.Exit(1)
+		}
+		// Timeout/disconnect mid-flight: the write MAY have landed —
+		// re-read the thread (or the web row) before any retry.
 		fmt.Fprintf(os.Stderr, "MAYBE-SENT: SendFBMessage failed: %v — re-read before retry\n", err)
 		os.Exit(3)
 	}
