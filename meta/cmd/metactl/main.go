@@ -548,8 +548,32 @@ func sendE2EEText(cookiePath string, threadKey int64, text string) {
 	defer stop()
 
 	client := messagix.NewClient(ck, log, &messagix.Config{})
+	connected := make(chan struct{})
+	var connOnce sync.Once
+	client.SetEventHandler(func(_ context.Context, evt any) {
+		if tbl, ok := evt.(*table.LSTable); ok {
+			client.PostHandlePublishResponse(tbl)
+		}
+		if _, ok := evt.(*messagix.ConnectedEvent); ok {
+			connOnce.Do(func() { close(connected) })
+		}
+	})
 	if _, _, err := client.LoadMessagesPage(ctx); err != nil {
 		log.Fatal().Msgf("LoadMessagesPage: %v", err)
+	}
+	// The bridge keeps BOTH sockets up: the Lightspeed session first (the
+	// E2EE handshake rides the same Messenger session), then the E2EE
+	// socket — connecting E2EE alone left the websocket refusing with 415
+	// (live Dec 12 2026, two identical failures).
+	if err := client.Connect(ctx); err != nil {
+		log.Fatal().Msgf("connect: %v", err)
+	}
+	select {
+	case <-connected:
+	case <-time.After(15 * time.Second):
+		log.Fatal().Msg("socket never connected")
+	case <-ctx.Done():
+		log.Fatal().Msg("interrupted")
 	}
 	fbid := ck.GetUserID()
 	dev, err := loadOrCreateE2EEDevice(ctx, log, client, fbid)
