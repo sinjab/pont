@@ -22,6 +22,7 @@ import (
 	waAdv "go.mau.fi/whatsmeow/proto/waAdv"
 	waSqlstore "go.mau.fi/whatsmeow/store/sqlstore"
 	waTypes "go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -102,5 +103,20 @@ func TestPathOverridesKeepTheDefaultHome(t *testing.T) {
 	}
 	if got := e2eeRefPath(); got != "/tmp/x/e2ee-device.json" {
 		t.Fatalf("override ref: %q", got)
+	}
+}
+
+// The waiter classifies the async verdict: 415 names the dead-device remedy.
+func TestConnectFailure415NamesTheReregisterRemedy(t *testing.T) {
+	// classification is asserted through the error text the helper emits
+	// for a 415 ConnectFailure (unit-level: the helper maps the event to
+	// its typed error; live verification ran Dec 12 2026).
+	got := classifyConnectFailure(events.ConnectFailureNotFound)
+	want := "companion device not found on server (415) — re-run e2ee-prepare --re-register"
+	if got == nil || got.Error() != want {
+		t.Fatalf("classifyConnectFailure(415) = %v, want %q", got, want)
+	}
+	if classifyConnectFailure(events.ConnectFailureCATExpired) == nil {
+		t.Fatal("other codes must also produce an error")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -34,7 +35,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/store"
-	"go.mau.fi/whatsmeow/store/sqlstore"
+	waSqlstore "go.mau.fi/whatsmeow/store/sqlstore"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -48,7 +49,7 @@ const usage = `usage:
   metactl ig-messages <ig-cookies.json> <thread_key-or-igid>
   metactl send         <cookies.json> <thread_key> <text>  # one shot, no retry
   metactl e2ee-send    <cookies.json> <thread_key> <text>  # E2EE thread send (companion device)
-  metactl e2ee-prepare <cookies.json>  # register E2EE companion device (once) + verify
+  metactl e2ee-prepare <cookies.json> [--re-register]  # verify E2EE companion device (waits for server auth); --re-register replaces a dead device
   metactl watch        <cookies.json>  # JSONL live events until Ctrl-C`
 
 func main() {
@@ -101,7 +102,7 @@ func main() {
 		sendE2EEText(cookiePath, threadKey, os.Args[4])
 		return
 	case "e2ee-prepare":
-		e2eePrepare(cookiePath)
+		e2eePrepare(cookiePath, len(os.Args) > 3 && os.Args[3] == "--re-register")
 		return
 	case "watch":
 		watch(cookiePath)
@@ -456,7 +457,7 @@ func loadOrCreateE2EEDevice(ctx context.Context, log zerolog.Logger, client *mes
 	if err != nil {
 		return nil, err
 	}
-	container := sqlstore.NewWithDB(db, "sqlite3", waLog.Zerolog(log))
+	container := waSqlstore.NewWithDB(db, "sqlite3", waLog.Zerolog(log))
 	if err := container.Upgrade(ctx); err != nil {
 		return nil, fmt.Errorf("upgrade e2ee store: %w", err)
 	}
@@ -495,13 +496,103 @@ func loadOrCreateE2EEDevice(ctx context.Context, log zerolog.Logger, client *mes
 	return dev, nil
 }
 
-func e2eePrepare(cookiePath string) {
+// connectAndWaitE2EE connects the E2EE websocket and waits for the server's
+// actual verdict — <success> arrives asynchronously as *events.Connected
+// (after prekey upload and SetPassive), a rejection as *events.ConnectFailure
+// (415 = the companion device no longer exists server-side: the bridge's own
+// remedy is delete + re-register). e2ee.Connect() returning nil proves
+// NOTHING (3-lane consult E6D11F39/454E5A54/9FA91242, Dec 12 2026: the old
+// prepare printed a false "e2ee-ready" that way).
+// classifyConnectFailure maps an async E2EE connect-failure reason to its
+// typed error (415 names the bridge's delete-and-reregister remedy).
+func classifyConnectFailure(reason events.ConnectFailureReason) error {
+	if reason == events.ConnectFailureNotFound {
+		return fmt.Errorf("companion device not found on server (415) — re-run e2ee-prepare --re-register")
+	}
+	return fmt.Errorf("e2ee connect failure: %d", reason)
+}
+
+func connectAndWaitE2EE(ctx context.Context, e2ee *whatsmeow.Client, timeout time.Duration) error {
+	verdict := make(chan error, 4)
+	e2ee.AddEventHandler(func(evt any) {
+		switch evt.(type) {
+		case *events.Connected:
+			select {
+			case verdict <- nil:
+			default:
+			}
+		case *events.ConnectFailure:
+			f := evt.(*events.ConnectFailure)
+			select {
+			case verdict <- classifyConnectFailure(f.Reason):
+			default:
+			}
+		case *events.LoggedOut:
+			select {
+			case verdict <- fmt.Errorf("e2ee logged out"):
+			default:
+			}
+		case *events.CATRefreshError:
+			select {
+			case verdict <- fmt.Errorf("e2ee CAT refresh: %s", evt.(*events.CATRefreshError).Error.Error()):
+			default:
+			}
+		}
+	})
+	if err := e2ee.Connect(); err != nil {
+		return fmt.Errorf("e2ee connect: %w", err)
+	}
+	select {
+	case err := <-verdict:
+		return err
+	case <-time.After(timeout):
+		return fmt.Errorf("e2ee auth verdict timeout after %s (no Connected/failure event)", timeout)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// deleteE2EEDevice removes the persisted device row + ref (the bridge's 415
+// remedy's local half) so the next prepare registers a fresh one.
+func deleteE2EEDevice(ctx context.Context, log zerolog.Logger, fbid int64) error {
+	dsn := "file:" + e2eeStorePath() + "?_foreign_keys=on"
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	container := waSqlstore.NewWithDB(db, "sqlite3", waLog.Zerolog(log))
+	var ref e2eeDeviceRef
+	refRaw, _ := os.ReadFile(e2eeRefPath())
+	_ = json.Unmarshal(refRaw, &ref)
+	if ref.DeviceID != 0 {
+		dev, err := container.GetDevice(ctx, waTypes.JID{User: strconv.FormatInt(fbid, 10), Device: ref.DeviceID, Server: waTypes.MessengerServer})
+		if err == nil && dev != nil {
+			if err := dev.Delete(ctx); err != nil {
+				return fmt.Errorf("delete device: %w", err)
+			}
+			log.Warn().Uint16("device", ref.DeviceID).Msg("deleted dead E2EE device")
+		}
+	}
+	return os.Remove(e2eeRefPath())
+}
+
+func e2eePrepare(cookiePath string, reRegister bool) {
 	log := zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: "15:04:05"}).With().Timestamp().Logger()
-	zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	if os.Getenv("PONT_META_LOG") == "trace" {
+		zerolog.SetGlobalLevel(zerolog.TraceLevel)
+	} else {
+		zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	}
 	ck := loadCookies(log, cookiePath)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The library logs its E2EE HTTP round-trips via zerolog.Ctx — put our
+	// logger in the context so PONT_META_LOG=trace surfaces them (the
+	// request bodies carry the CAT token: grep the log narrowly, never
+	// print "body").
+	ctx = log.WithContext(ctx)
 
 	client := messagix.NewClient(ck, log, &messagix.Config{})
 	client.SetEventHandler(func(_ context.Context, evt any) {
@@ -517,6 +608,11 @@ func e2eePrepare(cookiePath string) {
 	if ui != nil {
 		log.Info().Int64("fbid", ui.GetFBID()).Str("name", ui.GetName()).Msg("account")
 	}
+	if reRegister {
+		if err := deleteE2EEDevice(ctx, log, fbid); err != nil {
+			log.Warn().Err(err).Msg("old device cleanup (continuing)")
+		}
+	}
 	dev, err := loadOrCreateE2EEDevice(ctx, log, client, fbid)
 	if err != nil {
 		log.Fatal().Msgf("e2ee device: %v", err)
@@ -525,8 +621,9 @@ func e2eePrepare(cookiePath string) {
 	if err != nil {
 		log.Fatal().Msgf("PrepareE2EEClient: %v", err)
 	}
-	if err := e2ee.Connect(); err != nil {
-		log.Fatal().Msgf("e2ee connect: %v", err)
+	defer e2ee.Disconnect()
+	if err := connectAndWaitE2EE(ctx, e2ee, 25*time.Second); err != nil {
+		log.Fatal().Msgf("%v", err)
 	}
 	if raw, err := json.Marshal(client.GetCookies()); err == nil {
 		_ = os.WriteFile(cookiePath, raw, 0o600)
@@ -547,12 +644,45 @@ func sendE2EEText(cookiePath string, threadKey int64, text string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Hybrid E2EE threads carry TWO ids: the Lightspeed ThreadKey (what the
+	// URL/inbox shows) and a separate WA-side ThreadJID the encrypted send
+	// must target. The bridge harvests ThreadKey→ThreadJID mappings from
+	// Lightspeed sync tables (handlemeta.go waThreadMap) — so the send
+	// path DOES need the Lightspeed socket (registration does not).
 	client := messagix.NewClient(ck, log, &messagix.Config{})
+	hybrid := make(chan int64, 8)
+	dump := os.Getenv("PONT_META_DUMP_TABLES") != ""
+	var dumpMu sync.Mutex
 	connected := make(chan struct{})
 	var connOnce sync.Once
 	client.SetEventHandler(func(_ context.Context, evt any) {
 		if tbl, ok := evt.(*table.LSTable); ok {
 			client.PostHandlePublishResponse(tbl)
+			if dump {
+				dumpMu.Lock()
+				if j, err := json.Marshal(tbl); err == nil {
+					if strings.Contains(string(j), strconv.FormatInt(threadKey, 10)) {
+						fmt.Fprintf(os.Stderr, "TABLE %s\n", string(j)[:min(400, len(j))])
+					}
+				}
+				dumpMu.Unlock()
+			}
+			for _, m := range tbl.LSVerifyHybridThreadExists {
+				if m.ThreadKey == threadKey && m.ThreadJID != 0 {
+					select {
+					case hybrid <- m.ThreadJID:
+					default:
+					}
+				}
+			}
+			for _, m := range tbl.LSUpdateThreadAuthorityAndMappingWithOTIDFromJID {
+				if m.ThreadKey == threadKey && m.ThreadJID != 0 {
+					select {
+					case hybrid <- m.ThreadJID:
+					default:
+					}
+				}
+			}
 		}
 		if _, ok := evt.(*messagix.ConnectedEvent); ok {
 			connOnce.Do(func() { close(connected) })
@@ -561,19 +691,31 @@ func sendE2EEText(cookiePath string, threadKey int64, text string) {
 	if _, _, err := client.LoadMessagesPage(ctx); err != nil {
 		log.Fatal().Msgf("LoadMessagesPage: %v", err)
 	}
-	// The bridge keeps BOTH sockets up: the Lightspeed session first (the
-	// E2EE handshake rides the same Messenger session), then the E2EE
-	// socket — connecting E2EE alone left the websocket refusing with 415
-	// (live Dec 12 2026, two identical failures).
 	if err := client.Connect(ctx); err != nil {
 		log.Fatal().Msgf("connect: %v", err)
 	}
+	defer client.Disconnect()
 	select {
 	case <-connected:
 	case <-time.After(15 * time.Second):
 		log.Fatal().Msg("socket never connected")
 	case <-ctx.Done():
 		log.Fatal().Msg("interrupted")
+	}
+	// Request THIS thread's history (CreateThreadTask, same lane as the
+	// messages verb) — the response tables carry the hybrid
+	// ThreadKey→ThreadJID mapping for the thread (bridge: waThreadMap from
+	// LSVerifyHybridThreadExists / LSUpdateThreadAuthorityAndMapping).
+	if _, err := client.ExecuteTasks(ctx, &socket.CreateThreadTask{ThreadFBID: threadKey, SyncGroup: 1}); err != nil {
+		log.Warn().Err(err).Msg("CreateThreadTask (mapping fetch)")
+	}
+	peerUser := threadKey
+	select {
+	case jid := <-hybrid:
+		peerUser = jid
+		log.Info().Int64("thread_key", threadKey).Int64("thread_jid", jid).Msg("hybrid thread mapping")
+	case <-time.After(12 * time.Second):
+		log.Warn().Int64("thread_key", threadKey).Msg("no hybrid mapping seen — sending to the thread key itself")
 	}
 	fbid := ck.GetUserID()
 	dev, err := loadOrCreateE2EEDevice(ctx, log, client, fbid)
@@ -584,14 +726,17 @@ func sendE2EEText(cookiePath string, threadKey int64, text string) {
 	if err != nil {
 		log.Fatal().Msgf("PrepareE2EEClient: %v", err)
 	}
-	if err := e2ee.Connect(); err != nil {
-		log.Fatal().Msgf("e2ee connect: %v", err)
+	defer e2ee.Disconnect()
+	if err := connectAndWaitE2EE(ctx, e2ee, 25*time.Second); err != nil {
+		// Nothing was transmitted: the failure predates any message node.
+		fmt.Fprintf(os.Stderr, "NOT-SENT: %v\n", err)
+		os.Exit(1)
 	}
 	if raw, err := json.Marshal(client.GetCookies()); err == nil {
 		_ = os.WriteFile(cookiePath, raw, 0o600)
 	}
 
-	chatJID := waTypes.JID{User: strconv.FormatInt(threadKey, 10), Server: waTypes.MessengerServer}
+	chatJID := waTypes.JID{User: strconv.FormatInt(peerUser, 10), Server: waTypes.MessengerServer}
 	msg := &waConsumerApplication.ConsumerApplication{
 		Payload: &waConsumerApplication.ConsumerApplication_Payload{
 			Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{
